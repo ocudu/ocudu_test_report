@@ -197,7 +197,7 @@ module "settings" {
     }
     ci_status = {
       description = "ci status nightly"
-      cron        = "00 08 * * 1-5"
+      cron        = "30 08 * * 1-5"
       timezone    = "Europe/Madrid"
       ref         = "refs/heads/main"
       active      = true
