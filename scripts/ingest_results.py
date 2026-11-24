@@ -19,8 +19,10 @@ them out for the report to render.
    validate_results.py, and has to name the same lab and commit as the
    package and version it came from. Files that fail are skipped and listed
    in ingest_errors.json, so one bad upload never stops the report.
-4. If a lab uploaded the same suite more than once for a commit, only the
-   newest upload of that suite is kept.
+4. If a lab uploaded the same suite more than once for a commit, the newest
+   upload replaces the older one. "Same suite" means the same <testsuite
+   name> and at least one test case in common, so re-running one job doesn't
+   drop other jobs' results that use the same suite name.
 
 Output, under --output:
 
@@ -51,7 +53,7 @@ import sys
 import xml.etree.ElementTree as ET
 from collections import defaultdict
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Optional, Protocol
 from urllib.parse import quote
@@ -72,6 +74,8 @@ DEFAULT_RECENT = 5
 PACKAGE_PREFIX = "results-"
 _VERSION_RE = re.compile(r"^(?P<sha12>[0-9a-f]{12})-(?P<timestamp>\d{8}T\d{6}Z)$")
 _TIMESTAMP_FORMAT = "%Y%m%dT%H%M%SZ"
+# Allowance for a lab whose clock runs a little fast.
+MAX_FUTURE_SKEW = timedelta(hours=1)
 _HTTP_TIMEOUT = 30
 _PER_PAGE = 100
 
@@ -106,17 +110,24 @@ class Upload:
     ref: Any = field(default=None, compare=False)
 
 
-def parse_upload(package: str, version: str, ref: Any = None) -> Upload:
-    """Read the lab, commit and upload time from a package name and version."""
+def parse_upload(package: str, version: str, ref: Any = None, now: Optional[datetime] = None) -> Upload:
+    """Read the lab, commit and upload time from a package name and version.
+
+    The time is taken on trust from the version string, so one in the future
+    (more than MAX_FUTURE_SKEW ahead of `now`) is rejected. Otherwise it would
+    count as the newest upload, and beat real ones, until someone deleted it.
+    """
     if not package.startswith(PACKAGE_PREFIX) or package == PACKAGE_PREFIX:
         raise ValueError(f"package '{package}' isn't named {PACKAGE_PREFIX}<lab>")
     match = _VERSION_RE.match(version)
     if not match:
         raise ValueError(f"version '{version}' isn't <ocudu_sha12>-<YYYYMMDDTHHMMSSZ>")
     try:
-        datetime.strptime(match["timestamp"], _TIMESTAMP_FORMAT)
+        uploaded = datetime.strptime(match["timestamp"], _TIMESTAMP_FORMAT).replace(tzinfo=timezone.utc)
     except ValueError as exc:
         raise ValueError(f"version '{version}' has an invalid upload time") from exc
+    if uploaded > (now or datetime.now(timezone.utc)) + MAX_FUTURE_SKEW:
+        raise ValueError(f"version '{version}' has an upload time in the future")
     return Upload(package[len(PACKAGE_PREFIX) :], version, match["sha12"], match["timestamp"], ref)
 
 
@@ -354,41 +365,67 @@ def _keep_newest(
 ) -> tuple[list[KeptFile], list[str]]:
     """Check one lab's uploads for one commit, newest first.
 
-    A suite (by <testsuite name>) is taken from the newest upload that has it.
+    A suite is identified by its <testsuite name> and its test cases. A suite
+    from an older upload is dropped only if a newer upload already reported
+    the same suite name and at least one of the same test cases. That way
+    re-running one CI job replaces that job's results, and leaves other jobs
+    whose suites share the name (e.g. "pytest") but run other tests alone.
     Several files in the same upload can share a suite name and are all kept.
     Returns (kept files, "version/file" of the files dropped as superseded).
     """
     kept: list[KeptFile] = []
     dropped: list[str] = []
-    claimed: set[str] = set()
+    claimed: dict[str, set[str]] = defaultdict(set)
     for upload in sorted(group, key=lambda u: u.timestamp, reverse=True):
-        in_this_upload: set[str] = set()
-        for checked in _read_upload(source, upload, schema, lab_ids, errors):
+        checked_files = _read_upload(source, upload, schema, lab_ids, errors)
+        for checked in checked_files:
             suites = _suite_elems(checked.root)
-            in_this_upload.update(s.get("name", "") for s in suites)
-            fresh = [s for s in suites if s.get("name", "") not in claimed]
+            fresh = [s for s in suites if not _superseded(s, claimed)]
             if not fresh:
                 dropped.append(f"{upload.version}/{checked.name}")
                 continue
             # If only some suites were superseded, keep the rest of the file.
-            data = checked.data
-            if len(fresh) < len(suites):
-                out = ET.Element("testsuites", dict(checked.root.attrib) if checked.root.tag == "testsuites" else {})
-                out.extend(fresh)
-                data = ET.tostring(out, encoding="utf-8", xml_declaration=True)
+            data = checked.data if len(fresh) == len(suites) else _only_suites(checked.root, fresh)
             kept.append(
                 KeptFile(upload, checked.name, checked.commit, sorted({s.get("name", "") for s in fresh}), data)
             )
-        claimed |= in_this_upload
+        # Claim only after the whole upload, so its own files never supersede each other.
+        _claim(claimed, checked_files)
     return kept, dropped
 
 
-def _list_uploads(source: Source, lab_ids: set[str], errors: list[dict[str, Any]]) -> list[Upload]:
+def _claim(claimed: dict[str, set[str]], checked_files: list[_CheckedFile]) -> None:
+    """Record the test cases an upload reports, by suite name."""
+    for checked in checked_files:
+        for suite in _suite_elems(checked.root):
+            claimed[suite.get("name", "")] |= _case_keys(suite)
+
+
+def _only_suites(root: ET.Element, suites: list[ET.Element]) -> bytes:
+    """Serialise a results file that contains just the given suites."""
+    out = ET.Element("testsuites", dict(root.attrib) if root.tag == "testsuites" else {})
+    out.extend(suites)
+    return bytes(ET.tostring(out, encoding="utf-8", xml_declaration=True))
+
+
+def _case_keys(suite: ET.Element) -> set[str]:
+    """Identify a suite's test cases as classname.name."""
+    return {f"{tc.get('classname', '')}.{tc.get('name', '')}" for tc in suite.findall("testcase")}
+
+
+def _superseded(suite: ET.Element, claimed: dict[str, set[str]]) -> bool:
+    """True if a newer upload already reported one of this suite's test cases under the same suite name."""
+    return bool(claimed.get(suite.get("name", ""), set()) & _case_keys(suite))
+
+
+def _list_uploads(
+    source: Source, lab_ids: set[str], errors: list[dict[str, Any]], now: Optional[datetime] = None
+) -> list[Upload]:
     """Turn the source's listing into Uploads, skipping any that can't be used."""
     uploads = []
     for package, version, ref in source.list_uploads():
         try:
-            upload = parse_upload(package, version, ref)
+            upload = parse_upload(package, version, ref, now)
         except ValueError as exc:
             errors.append(_error(package, version, None, [str(exc)]))
             continue
@@ -411,16 +448,20 @@ def _lab_entry(sha12: str, lab: str, kept: list[KeptFile], dropped: list[str]) -
     }
 
 
-def ingest(
+def ingest(  # pylint: disable=too-many-locals
     source: Source,
     lab_ids: set[str],
     schema: dict[str, Any],
     releases: dict[str, str],
     recent: int = DEFAULT_RECENT,
+    now: Optional[datetime] = None,
 ) -> IngestResult:
-    """List, select, download, check and de-duplicate uploads. Nothing is written to disk."""
+    """List, select, download, check and de-duplicate uploads. Nothing is written to disk.
+
+    `now` is the time upload times are checked against; it defaults to the current time.
+    """
     result = IngestResult()
-    uploads = _list_uploads(source, lab_ids, result.errors)
+    uploads = _list_uploads(source, lab_ids, result.errors, now)
     selected = select_commits(uploads, releases, recent)
 
     labs_by_commit: dict[str, dict[str, dict[str, Any]]] = defaultdict(dict)

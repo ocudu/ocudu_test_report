@@ -8,15 +8,16 @@ from __future__ import annotations
 import json
 import sys
 import xml.etree.ElementTree as ET
+from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
 import requests
 
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
+
 import ingest_results as ir  # noqa: E402
 import validate_results as vr  # noqa: E402
-
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
 
 
 REPO = Path(__file__).resolve().parent.parent
@@ -95,6 +96,31 @@ class TestParseUpload:
     def test_invalid(self, package, version):
         with pytest.raises(ValueError):
             ir.parse_upload(package, version)
+
+    NOW = datetime(2026, 11, 24, 12, 0, tzinfo=timezone.utc)
+
+    def test_future_upload_time_rejected(self):
+        with pytest.raises(ValueError, match="in the future"):
+            ir.parse_upload("results-valor", f"{REL[:12]}-20991101T000000Z", now=self.NOW)
+
+    def test_small_clock_skew_allowed(self):
+        upload = ir.parse_upload("results-valor", f"{REL[:12]}-20261124T123000Z", now=self.NOW)
+        assert upload.timestamp == "20261124T123000Z"
+
+    def test_just_past_the_skew_limit_rejected(self):
+        with pytest.raises(ValueError, match="in the future"):
+            ir.parse_upload("results-valor", f"{REL[:12]}-20261124T130100Z", now=self.NOW)
+
+    def test_future_upload_cannot_win_latest(self, tmp_path):
+        """A bogus far-future upload is reported and doesn't take the lab's "latest" slot."""
+        _upload(tmp_path, "valor", DEV1, "20261101T000000Z", {"a.xml": _xml("valor", DEV1)})
+        _upload(tmp_path, "valor", DEV2, "20991101T000000Z", {"a.xml": _xml("valor", DEV2)})
+
+        result = _run(tmp_path)
+
+        assert [s["ocudu_commit"] for s in result.snapshots] == [DEV1]
+        messages = [m for err in result.errors for m in err["errors"]]
+        assert any("in the future" in m for m in messages)
 
 
 # ---------------------------------------------------------------------------
@@ -240,6 +266,30 @@ class TestIngest:
         files = {f"{n}.xml": _xml("ocudu-ci", DEV1, "pytest") for n in ("a", "b", "c")}
         _upload(tmp_path, "ocudu-ci", DEV1, "20261101T000000Z", files)
         assert len(_run(tmp_path).files) == 3
+
+    def test_rerunning_one_job_leaves_the_others_with_the_same_suite_name(self, tmp_path):
+        # Every job's suite is called "pytest", but each runs different tests.
+        def job(n: str) -> bytes:
+            return _xml("ocudu-ci", DEV1, "pytest", cases=f'<testcase classname="{n}" name="t"/>')
+
+        _upload(tmp_path, "ocudu-ci", DEV1, "20261101T000000Z", {f"{n}.xml": job(n) for n in "abc"})
+        _upload(tmp_path, "ocudu-ci", DEV1, "20261102T000000Z", {"a.xml": job("a")})
+
+        result = _run(tmp_path)
+
+        assert _kept(result) == {
+            ("ocudu-ci", f"{DEV1[:12]}-20261102T000000Z", "a.xml"),
+            ("ocudu-ci", f"{DEV1[:12]}-20261101T000000Z", "b.xml"),
+            ("ocudu-ci", f"{DEV1[:12]}-20261101T000000Z", "c.xml"),
+        }
+        assert result.snapshots[0]["labs"]["ocudu-ci"]["superseded"] == [f"{DEV1[:12]}-20261101T000000Z/a.xml"]
+
+    def test_same_suite_name_but_different_tests_is_not_superseded(self, tmp_path):
+        old = _xml("valor", DEV1, "TIFG", cases='<testcase name="1.1"/>')
+        new = _xml("valor", DEV1, "TIFG", cases='<testcase name="2.2"/>')
+        _upload(tmp_path, "valor", DEV1, "20261101T000000Z", {"old.xml": old})
+        _upload(tmp_path, "valor", DEV1, "20261102T000000Z", {"new.xml": new})
+        assert {f.name for f in _run(tmp_path).files} == {"old.xml", "new.xml"}
 
     def test_labs_never_supersede_each_other(self, tmp_path):
         _upload(tmp_path, "valor", DEV1, "20261101T000000Z", {"a.xml": _xml("valor", DEV1, "TIFG")})
