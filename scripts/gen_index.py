@@ -302,7 +302,16 @@ SPDX-License-Identifier: BSD-3-Clause-Open-MPI
             ]).then(function(p) {{
               var base = p[0], head = p[1];
               if (!base || !head) {{ res.innerHTML = '<p style="color:#f87171">Could not load comparison data for one of the selected runs. It may predate run archiving.</p>'; return; }}
-              function flat(d) {{ var m = {{}}; (d.suites||[]).forEach(function(s) {{ (s.tests||[]).forEach(function(t) {{ m[t.key] = t; }}); }}); return m; }}
+              function flat(d) {{
+                var m = {{}}, legacy = (d.schema_version || 1) < 2;
+                (d.suites||[]).forEach(function(s) {{
+                  (s.tests||[]).forEach(function(t) {{
+                    var k = legacy ? 'ocudu-ci/' + s.name + '/' + t.key : t.key;
+                    m[k] = t;
+                  }});
+                }});
+                return m;
+              }}
               var bm = flat(base), hm = flat(head), ak = {{}};
               Object.keys(bm).forEach(function(k) {{ ak[k] = 1; }});
               Object.keys(hm).forEach(function(k) {{ ak[k] = 1; }});

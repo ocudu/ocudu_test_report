@@ -801,6 +801,95 @@ class TestParseSuiteCommits:
 
 
 # ---------------------------------------------------------------------------
+# parse_xml — suite-level lab property
+# ---------------------------------------------------------------------------
+
+
+class TestParseSuiteLab:
+    def _parse(self, tmp_path, props):
+        xml = (
+            '<?xml version="1.0"?><testsuite name="TIFG">'
+            f"<properties>{props}</properties>"
+            '<testcase classname="c" name="t1" time="1.0"/>'
+            "</testsuite>"
+        )
+        path = tmp_path / "suite.xml"
+        path.write_text(xml, encoding="utf-8")
+        return xunit_report.parse_xml("S", path)
+
+    def test_lab_is_read(self, tmp_path):
+        suite = self._parse(tmp_path, '<property name="lab" value="valor"/>')
+        assert suite.lab == "valor"
+
+    def test_missing_lab_is_empty(self, tmp_path):
+        suite = self._parse(tmp_path, '<property name="ocudu_commit" value="aaa"/>')
+        assert suite.lab == ""
+
+    def test_no_properties_block_is_empty(self, tmp_path):
+        path = tmp_path / "suite.xml"
+        path.write_text(
+            '<?xml version="1.0"?><testsuite name="x"><testcase classname="c" name="t" time="1"/></testsuite>',
+            encoding="utf-8",
+        )
+        assert xunit_report.parse_xml("S", path).lab == ""
+
+    def test_property_helper_handles_none(self):
+        assert xunit_report._parse_suite_property(None, "lab") == ""
+
+
+# ---------------------------------------------------------------------------
+# Choosing the test plan that labels a suite
+# ---------------------------------------------------------------------------
+
+
+class TestLabelSuitesByPlan:
+    @pytest.fixture
+    def plans(self, tmp_path, monkeypatch):
+        tifg = tmp_path / "tifg.yaml"
+        tifg.write_text("tests:\n  - test_id: '6.2'\n    ocudu_features: [TIFG-FEAT]\n", encoding="utf-8")
+        wg11 = tmp_path / "wg11.yaml"
+        wg11.write_text("tests:\n  - test_id: '6.2'\n    ocudu_features: [WG11-FEAT]\n", encoding="utf-8")
+        monkeypatch.setattr(xunit_report, "_THIRD_PARTY_TEST_PLANS", {"TIFG": tifg, "WG11": wg11})
+
+    def _suite(self, kind, lab=""):
+        suite = xunit_report.Suite(name="s", kind=kind, lab=lab)
+        suite.testcases = [xunit_report.TestCase("6.2", "c", 1.0, xunit_report.Status.PASSED)]
+        return suite
+
+    def test_known_kind_picks_its_own_plan(self, plans):
+        wg11 = self._suite("WG11", lab="valor")
+        tifg = self._suite("TIFG", lab="valor")
+        xunit_report._label_suites_by_plan([wg11, tifg])
+        assert wg11.testcases[0].labels == ["WG11-FEAT"]
+        assert tifg.testcases[0].labels == ["TIFG-FEAT"]
+
+    def test_ci_suite_with_area_name_falls_back_to_tifg(self, plans):
+        """OCUDU CI suites are named after the test area ("mobility"), not the plan."""
+        ci = self._suite("mobility")
+        xunit_report._label_suites_by_plan([ci])
+        assert ci.testcases[0].labels == ["TIFG-FEAT"]
+
+    def test_explicit_ocudu_ci_lab_also_falls_back(self, plans):
+        ci = self._suite("paging", lab="ocudu-ci")
+        xunit_report._label_suites_by_plan([ci])
+        assert ci.testcases[0].labels == ["TIFG-FEAT"]
+
+    def test_other_lab_with_unknown_kind_gets_no_labels(self, plans):
+        other = self._suite("pytest", lab="valor")
+        xunit_report._label_suites_by_plan([other])
+        assert other.testcases[0].labels == []
+
+    def test_ci_fallback_can_be_switched_off(self, plans):
+        legacy = self._suite("pytest")
+        xunit_report._label_suites_by_plan([legacy], ci_fallback=False)
+        assert legacy.testcases[0].labels == []
+
+    def test_kind_match_ignores_case(self, plans):
+        suite = self._suite("wg11", lab="niwc")
+        xunit_report._label_suites_by_plan([suite])
+        assert suite.testcases[0].labels == ["WG11-FEAT"]
+
+# ---------------------------------------------------------------------------
 # _build_results_json — per-test-case structured output for comparison engine
 # ---------------------------------------------------------------------------
 
@@ -826,29 +915,54 @@ class TestBuildResultsJson:
         suite = self._make_suite("E2E", [tc])
         result = xunit_report._build_results_json([suite], pipeline_id="42", commit_sha="abc")
 
-        assert result["schema_version"] == 1
+        assert result["schema_version"] == 2
         assert result["pipeline_id"] == "42"
         assert result["commit_sha"] == "abc"
         assert "generated_at" in result
         assert "suites" in result
 
     def test_composite_key_format(self):
-        """Test key is classname.name."""
+        """Test key is lab/suite/classname.name."""
         tc = self._make_tc("test_add", classname="math_tests.arithmetic")
         suite = self._make_suite("Unit", [tc])
         result = xunit_report._build_results_json([suite])
 
         entry = result["suites"][0]["tests"][0]
-        assert entry["key"] == "math_tests.arithmetic.test_add"
+        assert entry["key"] == "ocudu-ci/Unit/math_tests.arithmetic.test_add"
 
     def test_empty_classname_key(self):
-        """When classname is empty, key is just the name."""
+        """When classname is empty, the name part is just the test name."""
         tc = self._make_tc("test_standalone", classname="")
         suite = self._make_suite("Unit", [tc])
         result = xunit_report._build_results_json([suite])
 
         entry = result["suites"][0]["tests"][0]
-        assert entry["key"] == "test_standalone"
+        assert entry["key"] == "ocudu-ci/Unit/test_standalone"
+
+    def test_suite_without_lab_defaults_to_ocudu_ci(self):
+        suite = self._make_suite("Unit", [self._make_tc("t1")])
+        result = xunit_report._build_results_json([suite])
+        assert result["suites"][0]["lab"] == "ocudu-ci"
+
+    def test_lab_and_commit_recorded_per_suite(self):
+        suite = self._make_suite("TIFG", [self._make_tc("6.2")])
+        suite.lab = "valor"
+        suite.ocudu_commit = "e0db566aac6e"
+        result = xunit_report._build_results_json([suite])
+
+        assert result["suites"][0]["lab"] == "valor"
+        assert result["suites"][0]["ocudu_commit"] == "e0db566aac6e"
+        assert result["suites"][0]["tests"][0]["key"].startswith("valor/TIFG/")
+
+    def test_same_test_in_two_labs_has_distinct_keys(self):
+        a = self._make_suite("TIFG", [self._make_tc("6.2")])
+        a.lab = "valor"
+        b = self._make_suite("TIFG", [self._make_tc("6.2")])
+        b.lab = "niwc"
+        result = xunit_report._build_results_json([a, b])
+
+        keys = [t["key"] for s in result["suites"] for t in s["tests"]]
+        assert len(set(keys)) == 2
 
     def test_status_values(self):
         """All status types are serialised correctly."""
@@ -945,5 +1059,5 @@ class TestBuildResultsJson:
 
         assert len(result["suites"][0]["tests"]) == 1000
         # Spot check a few entries
-        assert result["suites"][0]["tests"][0]["key"] == "module.sub_0.test_0"
-        assert result["suites"][0]["tests"][999]["key"] == "module.sub_9.test_999"
+        assert result["suites"][0]["tests"][0]["key"] == "ocudu-ci/Large/module.sub_0.test_0"
+        assert result["suites"][0]["tests"][999]["key"] == "ocudu-ci/Large/module.sub_9.test_999"

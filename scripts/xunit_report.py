@@ -55,6 +55,9 @@ def _natural_key(text: str) -> list:
 
 _DEFAULT_PREVIEW_LINES = 20
 
+# Lab recorded for suites whose XML has no "lab" property (files from before labs existed).
+DEFAULT_LAB = "ocudu-ci"
+
 
 def _truncate_log(text: str, max_lines: int = _DEFAULT_PREVIEW_LINES) -> tuple[str, str, bool]:
     """Split log text into a preview and remainder.
@@ -226,6 +229,7 @@ class Suite:
     testcases: list = field(default_factory=list)
     url: str = ""
     kind: str = ""  # inner <testsuite name="..."> value (e.g. "TIFG", "WG11") — identifies the test plan
+    lab: str = ""  # lab that produced the results (suite-level "lab" property); empty for legacy files
     ocudu_commit: str = ""  # main ocudu repo commit the suite tested against (from suite-level properties)
     test_commit: str = ""  # tests/framework repo commit (infra_srs, matlab, etc.); best-effort, may be empty
 
@@ -317,25 +321,30 @@ def _build_results_json(
     Unlike ``_build_run_metadata`` which only stores aggregate counts, this
     function emits every test case with its composite key, status, duration,
     and labels.  The output is consumed by the diff engine to compare two runs.
+
+    Keys are ``lab/suite/classname.name`` so the same test run by two labs, or
+    in two suites, stays distinct. Suites without a lab (older XML files) are
+    recorded under ``DEFAULT_LAB``.
     """
     suite_results = []
     for s in suites:
+        lab = s.lab or DEFAULT_LAB
         tests = []
         for tc in s.testcases:
-            key = f"{tc.classname}.{tc.name}" if tc.classname else tc.name
+            name = f"{tc.classname}.{tc.name}" if tc.classname else tc.name
             tests.append(
                 {
-                    "key": key,
+                    "key": f"{lab}/{s.name}/{name}",
                     "anchor": _anchor_id(tc.classname, tc.name),
                     "status": tc.status.value,
                     "duration_s": round(tc.duration, 3),
                     "labels": tc.labels,
                 }
             )
-        suite_results.append({"name": s.name, "tests": tests})
+        suite_results.append({"name": s.name, "lab": lab, "ocudu_commit": s.ocudu_commit, "tests": tests})
 
     return {
-        "schema_version": 1,
+        "schema_version": 2,
         "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "pipeline_id": pipeline_id,
         "commit_sha": commit_sha,
@@ -408,6 +417,7 @@ def parse_xml(name: str, path: Path) -> Suite:
         props_source = None
 
     suite.ocudu_commit, suite.test_commit = _parse_suite_commits(props_source)
+    suite.lab = _parse_suite_property(props_source, "lab")
 
     for elem in elems:
         tc = _parse_testcase(elem)
@@ -453,6 +463,19 @@ def _parse_suite_commits(testsuite_elem) -> tuple[str, str]:
         elif prop.get("name") == "test_commit":
             test_commit = prop.get("value", "")
     return ocudu_commit, test_commit
+
+
+def _parse_suite_property(testsuite_elem, name: str) -> str:
+    """Return one suite-level <property> value, or "" if it is not there."""
+    if testsuite_elem is None:
+        return ""
+    props_elem = testsuite_elem.find("properties")
+    if props_elem is None:
+        return ""
+    for prop in props_elem.findall("property"):
+        if prop.get("name") == name:
+            return str(prop.get("value", ""))
+    return ""
 
 
 def _fmt_duration(seconds: float) -> str:
@@ -678,6 +701,35 @@ _THIRD_PARTY_TEST_PLANS = {
     "TIFG": Path(__file__).parent.parent / "testplans" / "tifg.yaml",
     "WG11": Path(__file__).parent.parent / "testplans" / "wg11.yaml",
 }
+
+
+def _test_plan_for_suite(suite: Suite, *, ci_fallback: bool = True) -> Path | None:
+    """Pick the test plan YAML used to label a suite's tests with feature IDs.
+
+    The inner <testsuite name="..."> (``suite.kind``) names the plan when it is
+    one we know (TIFG, WG11). OCUDU CI suites are the exception: their inner
+    name is the test area (e.g. "mobility", "paging"), and all of them are TIFG
+    tests, so a CI suite with an unknown kind falls back to TIFG. A suite from
+    any other lab with an unknown kind gets no plan rather than a guessed one.
+    ``ci_fallback=False`` turns the fallback off (used for the legacy
+    third-party folder, whose XML files have no lab yet).
+    """
+    plan = _THIRD_PARTY_TEST_PLANS.get(suite.kind.upper())
+    if plan is None and ci_fallback and (suite.lab or DEFAULT_LAB) == DEFAULT_LAB:
+        plan = _THIRD_PARTY_TEST_PLANS["TIFG"]
+    return plan if plan is not None and plan.exists() else None
+
+
+def _label_suites_by_plan(suites: list, *, ci_fallback: bool = True) -> None:
+    """Label every suite's tests with the feature IDs of the plan that suite belongs to."""
+    feature_maps: dict[Path, dict[str, list[str]]] = {}
+    for suite in suites:
+        plan = _test_plan_for_suite(suite, ci_fallback=ci_fallback)
+        if plan is None:
+            continue
+        if plan not in feature_maps:
+            feature_maps[plan] = _load_feature_map(plan)
+        _apply_feature_labels([suite], feature_maps[plan])
 
 
 def _group_by_features(suites: list, features: dict[str, FeatureDef]) -> dict[str, FeatureGroup]:
@@ -1051,14 +1103,7 @@ def parse_third_party_dir(root: Path) -> list:
         if suite.testcases:
             suites.append(suite)
 
-    feature_maps: dict[str, dict[str, list[str]]] = {}
-    for suite in suites:
-        yaml_path = _THIRD_PARTY_TEST_PLANS.get(suite.kind.upper())
-        if not yaml_path or not yaml_path.exists():
-            continue
-        if suite.kind not in feature_maps:
-            feature_maps[suite.kind] = _load_feature_map(yaml_path)
-        _apply_feature_labels([suite], feature_maps[suite.kind])
+    _label_suites_by_plan(suites, ci_fallback=False)
     return suites
 
 
@@ -1169,9 +1214,7 @@ def main():  # pylint: disable=too-many-statements
 
         suites = parse_dir(root)
 
-        tifg_yaml = _THIRD_PARTY_TEST_PLANS["TIFG"]
-        if tifg_yaml.exists():
-            _apply_feature_labels(suites, _load_feature_map(tifg_yaml))
+        _label_suites_by_plan(suites)
 
         features: dict[str, FeatureDef] = {}
         with (Path(__file__).parent.parent / "features" / "features.yaml").open(encoding="utf-8") as f:

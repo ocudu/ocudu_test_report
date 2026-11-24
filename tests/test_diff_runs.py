@@ -37,6 +37,21 @@ def _results(tests_by_suite: dict[str, list[dict]], **kwargs) -> dict:
     }
 
 
+def _results_v2(tests_by_lab: dict[str, dict[str, list[dict]]], **kwargs) -> dict:
+    """Build a schema v2 results.json from {lab: {suite_name: [test_entries]}}."""
+    suites = []
+    for lab, by_suite in tests_by_lab.items():
+        for name, tests in by_suite.items():
+            suites.append({"name": name, "lab": lab, "ocudu_commit": "", "tests": tests})
+    return {
+        "schema_version": 2,
+        "pipeline_id": kwargs.get("pipeline_id", ""),
+        "commit_sha": kwargs.get("commit_sha", ""),
+        "generated_at": kwargs.get("generated_at", ""),
+        "suites": suites,
+    }
+
+
 def _test(key: str, status: str = "passed", duration: float = 1.0, labels: list | None = None) -> dict:
     """Build a single test entry."""
     return {
@@ -57,8 +72,8 @@ class TestFlattenResults:
         results = _results({"E2E": [_test("a.test_1"), _test("a.test_2")]})
         flat = diff_runs._flatten_results(results)
         assert len(flat) == 2
-        assert "a.test_1" in flat
-        assert "a.test_2" in flat
+        assert "ocudu-ci/E2E/a.test_1" in flat
+        assert "ocudu-ci/E2E/a.test_2" in flat
 
     def test_multiple_suites(self):
         results = _results({
@@ -73,14 +88,34 @@ class TestFlattenResults:
         flat = diff_runs._flatten_results(results)
         assert flat == {}
 
-    def test_duplicate_key_last_wins(self):
-        """If same key appears in two suites, last one wins."""
+    def test_same_test_in_two_suites_is_kept_apart(self):
+        """The same classname.name in two suites no longer collides."""
         results = _results({
             "Unit": [_test("a.test_1", status="passed")],
             "E2E": [_test("a.test_1", status="failed")],
         })
         flat = diff_runs._flatten_results(results)
-        assert flat["a.test_1"]["status"] == "failed"
+        assert flat["ocudu-ci/Unit/a.test_1"]["status"] == "passed"
+        assert flat["ocudu-ci/E2E/a.test_1"]["status"] == "failed"
+
+    def test_v1_flatten_does_not_mutate_input(self):
+        results = _results({"E2E": [_test("a.test_1")]})
+        diff_runs._flatten_results(results)
+        assert results["suites"][0]["tests"][0]["key"] == "a.test_1"
+
+    def test_v2_keys_are_used_as_is(self):
+        results = _results_v2({"valor": {"TIFG": [_test("valor/TIFG/6.2.t")]}})
+        flat = diff_runs._flatten_results(results)
+        assert list(flat) == ["valor/TIFG/6.2.t"]
+
+    def test_v1_and_v2_of_same_test_line_up(self):
+        """A legacy run and a v2 run of the same ocudu-ci test share a key."""
+        v1 = _results({"E2E": [_test("a.t1", status="passed")]})
+        v2 = _results_v2({"ocudu-ci": {"E2E": [_test("ocudu-ci/E2E/a.t1", status="failed")]}})
+        _, summary = diff_runs.diff_runs(v1, v2)
+        assert summary.regressions == 1
+        assert summary.removed == 0
+        assert summary.new_failures == 0
 
     def test_missing_suites_key(self):
         flat = diff_runs._flatten_results({})
@@ -291,14 +326,15 @@ class TestDiffRuns:
         keys = [e.key for e in entries]
         assert keys == sorted(keys)
 
-    def test_cross_suite_matching(self):
-        """A test that moves between suites is matched by key, not suite."""
+    def test_renamed_suite_is_not_matched(self):
+        """A test that moves to a different suite is a removal plus a new test."""
         base = _results({"Unit": [_test("a.t1", status="passed")]})
         head = _results({"E2E": [_test("a.t1", status="failed")]})
-        entries, summary = diff_runs.diff_runs(base, head)
+        _, summary = diff_runs.diff_runs(base, head)
 
-        assert summary.regressions == 1
-        assert entries[0].key == "a.t1"
+        assert summary.regressions == 0
+        assert summary.removed == 1
+        assert summary.new_failures == 1
 
 
 # ---------------------------------------------------------------------------
@@ -340,11 +376,11 @@ class TestBuildDiffOutput:
         output = diff_runs.build_diff_output(base, head)
 
         assert len(output["regressions"]) == 1
-        assert output["regressions"][0]["key"] == "a.t1"
+        assert output["regressions"][0]["key"] == "ocudu-ci/E2E/a.t1"
         assert len(output["fixes"]) == 1
-        assert output["fixes"][0]["key"] == "a.t2"
+        assert output["fixes"][0]["key"] == "ocudu-ci/E2E/a.t2"
         assert len(output["new_failures"]) == 1
-        assert output["new_failures"][0]["key"] == "a.t3"
+        assert output["new_failures"][0]["key"] == "ocudu-ci/E2E/a.t3"
 
     def test_json_serialisable(self):
         """Output can be serialised to JSON without errors."""

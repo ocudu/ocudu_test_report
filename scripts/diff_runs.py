@@ -71,15 +71,25 @@ class DiffSummary:  # pylint: disable=too-many-instance-attributes
     unchanged: int = 0
 
 
+# Lab assumed for results.json files written before labs existed (schema v1).
+LEGACY_LAB = "ocudu-ci"
+
+
 def _flatten_results(results: dict) -> dict[str, dict]:
     """Flatten a results.json structure into {key: test_entry} dict.
 
-    Handles both the suite-grouped format and a flat list. If a key appears
-    in multiple suites, the last occurrence wins (unlikely but handled).
+    Version 2 files already carry ``lab/suite/classname.name`` keys. Version 1
+    files only have ``classname.name``, so they are given the same shape by
+    prefixing the legacy lab and the suite name. That way a v1 run and a v2 run
+    of the same tests still line up, and tests with the same name in different
+    suites no longer overwrite each other.
     """
+    legacy = int(results.get("schema_version", 1)) < 2
     flat: dict[str, dict] = {}
     for suite in results.get("suites", []):
         for test in suite.get("tests", []):
+            if legacy:
+                test = {**test, "key": f"{LEGACY_LAB}/{suite.get('name', '')}/{test['key']}"}
             flat[test["key"]] = test
     return flat
 
