@@ -1107,6 +1107,109 @@ def parse_third_party_dir(root: Path) -> list:
     return suites
 
 
+def parse_ingested_dir(root: Path) -> dict[str, list[Suite]]:
+    """Read ingest output (<sha12>/<lab>/*.xml) into {sha12: suites}.
+
+    Files of one lab that share a ``<testsuite name>`` become one suite called
+    "<lab> / <name>", so the same name from two labs stays two suites.
+    """
+    commits: dict[str, list[Suite]] = {}
+    for commit_dir in sorted(p for p in root.iterdir() if p.is_dir()):
+        suites: dict[str, Suite] = {}
+        for lab_dir in sorted(p for p in commit_dir.iterdir() if p.is_dir()):
+            for xml_path in sorted(lab_dir.glob("*.xml")):
+                child = parse_xml(xml_path.stem, xml_path)
+                child.lab = child.lab or lab_dir.name
+                name = f"{child.lab} / {child.kind or xml_path.stem}"
+                suite = suites.setdefault(name, Suite(name, kind=child.kind, lab=child.lab))
+                suite.ocudu_commit = suite.ocudu_commit or child.ocudu_commit
+                suite.test_commit = suite.test_commit or child.test_commit
+                suite.testcases.extend(child.testcases)
+        for suite in suites.values():
+            suite.testcases = _dedupe_testcases(suite.testcases)
+            suite.testcases.sort(key=lambda tc: f"{tc.classname}.{tc.name}")
+            for tc in suite.testcases:
+                tc.suite_name = suite.name
+        if suites:
+            commits[commit_dir.name] = list(suites.values())
+    _label_suites_by_plan([s for suites_ in commits.values() for s in suites_])
+    return commits
+
+
+def _commit_summary(sha12: str, suites: list[Suite], snapshot: Optional[dict] = None) -> dict:
+    """Totals per lab for one commit, plus its release and upload time from snapshots.json."""
+    snapshot = snapshot or {}
+    labs: dict[str, dict] = {}
+    for suite in suites:
+        lab = labs.setdefault(
+            suite.lab or DEFAULT_LAB,
+            {"tests": 0, "passed": 0, "failed": 0, "skipped": 0, "uploaded_at": ""},
+        )
+        lab["tests"] += suite.total
+        lab["passed"] += suite.passed
+        lab["failed"] += suite.failed
+        lab["skipped"] += suite.skipped
+    for name, lab_info in snapshot.get("labs", {}).items():
+        if name in labs:
+            labs[name]["uploaded_at"] = lab_info.get("uploaded_at", "")
+    return {
+        "sha12": sha12,
+        "ocudu_commit": snapshot.get("ocudu_commit") or next((s.ocudu_commit for s in suites if s.ocudu_commit), ""),
+        "release": snapshot.get("release"),
+        "uploaded_at": snapshot.get("uploaded_at", ""),
+        "labs": labs,
+    }
+
+
+def write_commit_pages(
+    ingested: Path,
+    out_dir: Path,
+    features: dict[str, FeatureDef],
+    *,
+    favicon: str = "",
+    log_mode: str = "inline",
+) -> int:
+    """Write commits/<sha12>/{report,all}.html and results.json, plus commits.json, for ingested results.
+
+    Returns the number of commits written.
+    """
+    snapshots_file = ingested / "snapshots.json"
+    snapshots = {}
+    if snapshots_file.exists():
+        data = json.loads(snapshots_file.read_text(encoding="utf-8"))
+        snapshots = {s["ocudu_commit"][:12]: s for s in data.get("snapshots", [])}
+
+    summaries = []
+    for sha12, suites in parse_ingested_dir(ingested).items():
+        page_dir = out_dir / "commits" / sha12
+        log_dir: Path | None = None
+        if log_mode == "external":
+            log_dir = page_dir / "logs"
+            log_dir.mkdir(parents=True, exist_ok=True)
+        page_dir.mkdir(parents=True, exist_ok=True)
+        report = render_html(suites, features=features, favicon=favicon, log_mode=log_mode, log_dir=log_dir)
+        (page_dir / "report.html").write_text(report, encoding="utf-8")
+        all_tests = render_all_html(suites, favicon=favicon, log_mode=log_mode, log_dir=log_dir)
+        (page_dir / "all.html").write_text(all_tests, encoding="utf-8")
+        results = _build_results_json(suites, commit_sha=sha12)
+        (page_dir / "results.json").write_text(json.dumps(results, indent=2) + "\n", encoding="utf-8")
+        summaries.append(_commit_summary(sha12, suites, snapshots.get(sha12)))
+
+    summaries.sort(key=lambda s: s["uploaded_at"], reverse=True)
+    index = {
+        "schema_version": 1,
+        "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "commits": summaries,
+    }
+    (out_dir / "commits.json").write_text(json.dumps(index, indent=2) + "\n", encoding="utf-8")
+    return len(summaries)
+
+
+def _load_features() -> dict[str, FeatureDef]:
+    with (Path(__file__).parent.parent / "features" / "features.yaml").open(encoding="utf-8") as f:
+        return dict(_parse_features(yaml.safe_load(f)))
+
+
 def main():  # pylint: disable=too-many-statements
     """Entry point: parse arguments and write the HTML report."""
     parser = argparse.ArgumentParser(description="Generate HTML report from XUnit XML files")
@@ -1122,6 +1225,13 @@ def main():  # pylint: disable=too-many-statements
         default=None,
         metavar="DIR",
         help="Third-party report folder (lab/venue subfolders of XUnit XML files) — writes third_party.html",
+    )
+    parser.add_argument(
+        "--ingested",
+        type=Path,
+        default=None,
+        metavar="DIR",
+        help="Output folder of ingest_results.py — writes commits/<sha12>/ pages and commits.json",
     )
     parser.add_argument(
         "-o",
@@ -1193,8 +1303,8 @@ def main():  # pylint: disable=too-many-statements
     )
     args = parser.parse_args()
 
-    if not args.dir and not args.third_party:
-        parser.error("at least one of --dir or --third-party is required")
+    if not args.dir and not args.third_party and not args.ingested:
+        parser.error("at least one of --dir, --third-party or --ingested is required")
 
     out_dir = args.output_dir
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -1216,9 +1326,7 @@ def main():  # pylint: disable=too-many-statements
 
         _label_suites_by_plan(suites)
 
-        features: dict[str, FeatureDef] = {}
-        with (Path(__file__).parent.parent / "features" / "features.yaml").open(encoding="utf-8") as f:
-            features.update(_parse_features(yaml.safe_load(f)))
+        features = _load_features()
 
         (out_dir / "report.html").write_text(
             render_html(
@@ -1281,6 +1389,18 @@ def main():  # pylint: disable=too-many-statements
             encoding="utf-8",
         )
         print(f"third_party.html written to {out_dir}/ ({len(tp_suites)} suites)")
+
+    if args.ingested:
+        if not args.ingested.is_dir():
+            parser.error(f"Not a directory: {args.ingested}")
+        count = write_commit_pages(
+            args.ingested,
+            out_dir,
+            _load_features(),
+            favicon=args.favicon,
+            log_mode=args.log_output_strategy,
+        )
+        print(f"commits/ and commits.json written to {out_dir}/ ({count} commits)")
 
 
 if __name__ == "__main__":
