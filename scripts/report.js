@@ -5,8 +5,55 @@
 (function () {
   const STATUS_ORDER = { untested: 0, skipped: 1, failed: 2, partial: 3, passed: 4 };
   const FAILURE_STATUSES = new Set(['failed', 'partial']);
+  // Same icons as _STATUS_ICONS in xunit_report.py.
+  const STATUS_ICONS = { passed: '\u2713', failed: '\u2717', partial: '!', skipped: '\u2298', untested: '\u2014' };
   let sortCol = null, sortDir = 1;
   let savedStatusState = null;
+
+  // Remember what the page was generated with, so choosing every lab again restores it.
+  function storeOriginals() {
+    document.querySelectorAll('#feature-table .feature-row').forEach(row => {
+      row.dataset.origStatus = row.dataset.status;
+      row.dataset.origFailed = row.dataset.failed;
+      row.dataset.origPassed = row.dataset.passed;
+      row.dataset.origSkipped = row.dataset.skipped;
+    });
+  }
+
+  function setFeatureRow(row, status, n) {
+    row.dataset.status = status;
+    row.dataset.failed = n.failed;
+    row.dataset.passed = n.passed;
+    row.dataset.skipped = n.skipped;
+    const badge = row.cells[1].querySelector('.badge');
+    if (badge) {
+      badge.className = 'badge ' + status;
+      badge.textContent = STATUS_ICONS[status] + ' ' + status;
+    }
+    [[4, n.failed, 'num-failed'], [5, n.passed, 'num-passed'], [6, n.skipped, 'num-skipped']].forEach(([i, v, cls]) => {
+      row.cells[i].textContent = v;
+      row.cells[i].classList.toggle(cls, v > 0);
+    });
+  }
+
+  // Recount every feature from the tests of the selected labs; `labs` is null for all of them.
+  function applyLabFilter(labs) {
+    document.querySelectorAll('#feature-table .feature-row').forEach(row => {
+      row.querySelectorAll('.lab-status').forEach(chip => { chip.hidden = !!labs && !labs.has(chip.dataset.lab); });
+      const exp = document.getElementById(row.dataset.expand);
+      if (!exp) return; // no tests to recount
+      const items = [...exp.querySelectorAll('.expand-body > [data-lab]')];
+      items.forEach(el => { el.hidden = !!labs && !labs.has(el.dataset.lab); });
+      if (!labs) {
+        setFeatureRow(row, row.dataset.origStatus, {
+          failed: +row.dataset.origFailed, passed: +row.dataset.origPassed, skipped: +row.dataset.origSkipped,
+        });
+        return;
+      }
+      const n = LabFilter.tally(items.map(el => ({ status: el.dataset.status, lab: el.dataset.lab })), labs);
+      setFeatureRow(row, LabFilter.featureStatus(n.failed, n.passed, n.skipped), n);
+    });
+  }
 
   function cmp(a, b) {
     if (typeof a === 'number' && typeof b === 'number') return a - b;
@@ -61,7 +108,10 @@
       exp.querySelectorAll('.tc-row').forEach(tcRow => {
         const nameEl = tcRow.querySelector('.tc-name');
         if (!nameEl) return;
-        const id = nameEl.textContent.trim();
+        // The same test run by two labs is two results; one the lab filter hides isn't counted.
+        const holder = tcRow.closest('[data-lab]');
+        if (holder && holder.hidden) return;
+        const id = (holder ? holder.dataset.lab : '') + '|' + nameEl.textContent.trim();
         if (seen.has(id)) return;
         seen.add(id);
         const badge = tcRow.querySelector('.badge');
@@ -102,6 +152,7 @@
   }
 
   function applyFilters() {
+    applyLabFilter(msGetSelected('ms-lab'));
     const sf = msGetSelected('ms-status');
     const rf = msGetSelected('ms-release');
     const tf = msGetSelected('ms-type');
@@ -152,7 +203,8 @@
     const getRows = () => [...tbody.querySelectorAll('.feature-row')];
 
     reorder(getRows());
-    ['ms-status', 'ms-scope', 'ms-type', 'ms-release'].forEach(id => msUpdateLabel(id));
+    storeOriginals();
+    ['ms-status', 'ms-scope', 'ms-type', 'ms-release', 'ms-lab'].forEach(id => msUpdateLabel(id));
     applyFilters();
 
     const searchInput = document.getElementById('feature-search');
@@ -189,7 +241,7 @@
       });
     });
 
-    ['ms-status', 'ms-release', 'ms-type', 'ms-scope'].forEach(id => {
+    ['ms-status', 'ms-release', 'ms-type', 'ms-scope', 'ms-lab'].forEach(id => {
       const wrap = document.getElementById(id);
       if (!wrap) return;
       const btn = wrap.querySelector('.ms-btn');

@@ -830,3 +830,27 @@ body {
   color: var(--accent);
   border-color: rgba(224, 168, 46, 0.2);
 }
+
+/* Lab chips: shown only on pages that have results from more than one lab. */
+.lab-chip {
+  background: #1e1b3a;
+  color: #c4b5fd;
+  border: 1px solid #3b3568;
+  border-radius: var(--radius-sm);
+  padding: 1px 8px;
+  margin-right: 6px;
+  font-size: 0.76em;
+  white-space: nowrap;
+}
+
+.lab-status {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 1px 8px;
+  border-radius: var(--radius-sm);
+  font-size: 0.76em;
+  white-space: nowrap;
+}
+.lab-status.passed  { background: #14532d; color: #bbf7d0; }
+.lab-status.failed  { background: #7f1d1d; color: #fecaca; }
+.lab-status.skipped { background: #2d2008; color: #fbbf24; }

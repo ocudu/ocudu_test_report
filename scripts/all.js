@@ -25,11 +25,12 @@
   function applyFilters() {
     const sf  = msGetSelected('ms-status');
     const suf = msGetSelected('ms-suite');
+    const lf  = msGetSelected('ms-lab');
     let vi = 0, total = 0, passed = 0, failed = 0, skipped = 0;
 
     document.querySelectorAll('#suite-table .suite-row').forEach(row => {
       const exp = document.getElementById(row.dataset.expand);
-      const suiteOk = !suf || suf.has(row.dataset.suite);
+      const suiteOk = (!suf || suf.has(row.dataset.suite)) && (!lf || lf.has(row.dataset.lab));
 
       let visible = 0;
       if (exp) {
@@ -92,7 +93,7 @@
       });
     }
 
-    ['ms-status', 'ms-suite'].forEach(id => {
+    ['ms-status', 'ms-suite', 'ms-lab'].forEach(id => {
       const wrap = document.getElementById(id);
       if (!wrap) return;
       const btn   = wrap.querySelector('.ms-btn');

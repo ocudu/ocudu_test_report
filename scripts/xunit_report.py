@@ -20,6 +20,7 @@ import json
 import re
 import sys
 import xml.etree.ElementTree as ET
+from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from enum import Enum
@@ -92,15 +93,22 @@ def _safe_filename(suite: str, classname: str, name: str, suffix: str = ".txt") 
     return f"{slug}_{short_hash}{suffix}"
 
 
-def _anchor_id(classname: str, name: str) -> str:
+def _anchor_id(classname: str, name: str, lab: str = "") -> str:
     """Generate a stable HTML anchor id for a test case.
 
     Keyed on the composite ``classname.name`` (the same key the comparison
     engine uses), so a comparison surface can deep-link to a test case with
     ``report.html#tc-<id>`` by computing this from the key alone. Prefixed with
     ``tc-`` to guarantee a valid id token and avoid clashing with other anchors.
+
+    A commit page can show the same test from several labs, so any lab other
+    than the default (``DEFAULT_LAB``, or none) is part of the key; otherwise two
+    rows would share an id. The default lab's anchors are unchanged, so links
+    made before labs existed keep working.
     """
     key = f"{classname}.{name}" if classname else name
+    if lab and lab != DEFAULT_LAB:
+        key = f"{lab}/{key}"
     return "tc-" + hashlib.sha256(key.encode()).hexdigest()[:12]
 
 
@@ -219,6 +227,7 @@ class TestCase:
     timestamp: str = ""
     properties: dict[str, str] = field(default_factory=dict)
     suite_name: str = ""
+    lab: str = ""  # lab that produced this result (copied from its suite); empty for legacy files
 
 
 @dataclass
@@ -335,7 +344,7 @@ def _build_results_json(
             tests.append(
                 {
                     "key": f"{lab}/{s.name}/{name}",
-                    "anchor": _anchor_id(tc.classname, tc.name),
+                    "anchor": _anchor_id(tc.classname, tc.name, lab),
                     "status": tc.status.value,
                     "duration_s": round(tc.duration, 3),
                     "labels": tc.labels,
@@ -422,6 +431,7 @@ def parse_xml(name: str, path: Path) -> Suite:
     for elem in elems:
         tc = _parse_testcase(elem)
         tc.suite_name = name
+        tc.lab = suite.lab
         suite.testcases.append(tc)
     suite.testcases.sort(key=lambda tc: f"{tc.classname}.{tc.name}")
     return suite
@@ -536,15 +546,61 @@ def _render_external_log(
     return result
 
 
+def _lab_of(item: Union[Suite, TestCase]) -> str:
+    """The lab a suite or test came from; results from before labs existed count as the default lab."""
+    return item.lab or DEFAULT_LAB
+
+
+def _lab_dropdown(labs: list[str]) -> str:
+    """The Lab filter, or nothing when there is only one lab to choose from."""
+    if len(labs) < 2:
+        return ""
+    return (
+        '<div class="ms-wrap" id="ms-lab">'
+        '<button type="button" class="ms-btn">Lab: <span class="ms-label">All</span></button>'
+        f'<div class="ms-panel" hidden>{_MS_ACTIONS}'
+        + "".join(
+            f'<label class="ms-item"><input type="checkbox" value="{html.escape(lab, quote=True)}" checked>'
+            f"<span>{html.escape(lab)}</span></label>"
+            for lab in labs
+        )
+        + "</div></div>"
+    )
+
+
+def _lab_status_chips(testcases: list[TestCase]) -> str:
+    """One small status chip per lab that ran any of these tests, so a failing lab isn't hidden by a passing one."""
+    counts: dict[str, Counter[str]] = defaultdict(Counter)
+    for tc in testcases:
+        outcome = "passed" if tc.status == Status.PASSED else "skipped" if tc.status == Status.SKIPPED else "failed"
+        counts[_lab_of(tc)][outcome] += 1
+    chips = []
+    for lab in sorted(counts):
+        n = counts[lab]
+        state = "failed" if n["failed"] else "passed" if n["passed"] else "skipped"
+        name = html.escape(lab)
+        chips.append(
+            f'<span class="lab-status {state}" data-lab="{html.escape(lab, quote=True)}"'
+            f' title="{name}: {n["passed"]} passed, {n["failed"]} failed, {n["skipped"]} skipped">'
+            f"{_STATUS_ICONS[state]} {name}</span>"
+        )
+    return "".join(chips)
+
+
 # pylint: disable=too-many-locals
-def _render_testcase(tc: TestCase, idx: int, log_mode: str = "inline", log_dir: Path | None = None) -> str:
+def _render_testcase(
+    tc: TestCase, idx: int, log_mode: str = "inline", log_dir: Path | None = None, show_lab: bool = False
+) -> str:
     parity = "even" if idx % 2 == 0 else "odd"
     display_status = Status.FAILED if tc.status == Status.ERROR else tc.status
-    anchor = _anchor_id(tc.classname, tc.name)
+    anchor = _anchor_id(tc.classname, tc.name, tc.lab)
+    lab = html.escape(_lab_of(tc), quote=True)
+    lab_chip = f'<span class="lab-chip">{html.escape(_lab_of(tc))}</span>' if show_lab else ""
 
     classname_html = f' <span class="tc-classname">— {html.escape(tc.classname)}</span>' if tc.classname else ""
     header = (
         f"{_status_badge(display_status)}"
+        f"{lab_chip}"
         f'<span class="tc-name"><b>{html.escape(tc.name)}</b>{classname_html}</span>'
         f"{_gitlab_link(tc.url, 'GitLab pipeline')}"
         f'<span class="tc-duration">{_fmt_duration(tc.duration)}</span>'
@@ -610,13 +666,16 @@ def _render_testcase(tc: TestCase, idx: int, log_mode: str = "inline", log_dir: 
 
     if detail_body:
         return (
-            f'<details id="{anchor}" class="tc-detail {parity}" data-status="{display_status.value}">'
+            f'<details id="{anchor}" class="tc-detail {parity}" data-status="{display_status.value}" data-lab="{lab}">'
             f'<summary class="tc-row {parity}">{header}</summary>'
             f'<div class="tc-detail-body">{detail_body}</div>'
             f"</details>"
         )
 
-    return f'<div id="{anchor}" class="tc-row {parity}" data-status="{display_status.value}">{header}</div>'
+    return (
+        f'<div id="{anchor}" class="tc-row {parity}" data-status="{display_status.value}" data-lab="{lab}">'
+        f"{header}</div>"
+    )
 
 
 @dataclass
@@ -788,7 +847,7 @@ def _report_header(title: str, link: str, duration: float, stats_html: str) -> s
 def _html_doc(title: str, favicon: str, preamble: str, body: str, js_name: str) -> str:
     favicon_tag = f"<link rel='icon' href='{html.escape(favicon)}'>" if favicon else ""
     css = _read_asset("style.css")
-    js = _read_asset(js_name)
+    js = _read_asset("lab_filter.js") + "\n" + _read_asset(js_name)
     return f"""<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -825,7 +884,8 @@ def render_html(
     default_scopes = frozenset(defaults.scopes) if defaults and defaults.scopes else None
     default_types = frozenset(defaults.types) if defaults and defaults.types else None
     default_releases = frozenset(defaults.releases) if defaults and defaults.releases else None
-
+    labs = sorted({_lab_of(s) for s in suites})
+    many_labs = len(labs) > 1
     if features:
         grouped = _group_by_features(suites, features)
 
@@ -867,7 +927,8 @@ def render_html(
             badge = _status_badge(fstatus)
             all_tcs.sort(key=lambda tc: (_TC_STATUS_SORT.get(tc.status, 99), tc.classname, tc.name))
             expanded = "".join(
-                _render_testcase(tc, j, log_mode=log_mode, log_dir=log_dir) for j, tc in enumerate(all_tcs)
+                _render_testcase(tc, j, log_mode=log_mode, log_dir=log_dir, show_lab=many_labs)
+                for j, tc in enumerate(all_tcs)
             )
 
             expand_id = f"exp{i}"
@@ -897,7 +958,7 @@ def render_html(
                 f' data-passed="{npassed}"'
                 f' data-skipped="{nskipped}">'
                 f'<td class="col-fid">{html.escape(fid)}</td>'
-                f"<td>{badge}</td>"
+                f"<td>{badge}{_lab_status_chips(all_tcs) if many_labs else ''}</td>"
                 f'<td class="col-desc">{html.escape(fg.description)}</td>'
                 f'<td class="col-release">{html.escape(feat_release)}</td>'
                 f'<td class="col-num{failed_cls}">{nfailed}</td>'
@@ -933,6 +994,7 @@ def render_html(
             f'<button type="button" class="ms-btn">Release: <span class="ms-label">All</span></button>'
             f'<div class="ms-panel" hidden>{release_checkboxes}</div>'
             f"</div>"
+            f"{_lab_dropdown(labs)}"
             f"</div>"
             f'<div class="table-wrap">'
             f'<table class="feature-table" id="feature-table">'
@@ -989,6 +1051,7 @@ def render_all_html(
         f'<button type="button" class="ms-btn">Suite: <span class="ms-label">All</span></button>'
         f'<div class="ms-panel" hidden>{suite_checkboxes}</div>'
         f"</div>"
+        f"{_lab_dropdown(sorted({_lab_of(s) for s in suites}))}"
         f"</div>"
     )
 
@@ -1009,7 +1072,8 @@ def render_all_html(
         skipped_cls = " num-skipped" if nskipped else ""
 
         rows_parts.append(
-            f'<tr class="suite-row" data-suite="{html.escape(suite.name, quote=True)}" data-expand="{expand_id}">'
+            f'<tr class="suite-row" data-suite="{html.escape(suite.name, quote=True)}"'
+            f' data-lab="{html.escape(_lab_of(suite), quote=True)}" data-expand="{expand_id}">'
             f'<td class="suite-name-cell">{badge}'
             f'<span class="suite-name-text">{html.escape(suite.name)}</span>'
             f"{_gitlab_link(suite.url)}</td>"
@@ -1159,6 +1223,7 @@ def parse_ingested_dir(root: Path) -> dict[str, list[Suite]]:
             suite.testcases.sort(key=lambda tc: f"{tc.classname}.{tc.name}")
             for tc in suite.testcases:
                 tc.suite_name = suite.name
+                tc.lab = suite.lab
         if suites:
             commits[commit_dir.name] = list(suites.values())
     _label_suites_by_plan([s for suites_ in commits.values() for s in suites_])
