@@ -1,0 +1,110 @@
+# SPDX-FileCopyrightText: Copyright (C) 2021-2026 Software Radio Systems Limited
+# SPDX-FileCopyrightText: Copyright (C) 2026 OCUDU contributors
+# SPDX-License-Identifier: BSD-3-Clause-Open-MPI
+
+# gitlab-triage rules, run daily by the "triage" job in .gitlab-ci.yml
+# against every project of the ocudu group.
+#
+# Stale rules: "no activity" means updated_at is older than N days. Adding the
+# stale label and its comment updates the item, so the close waits a full
+# period more, and any reply restarts the count. bug::ci issues use 7 + 7 days
+# instead of 30 + 30 (a bot comments on them every day the failure shows up).
+
+resource_rules:
+  issues:
+    rules:
+      - name: Close stale issues
+        conditions:
+          state: opened
+          labels:
+            - stale
+          forbidden_labels:
+            - bug::ci
+          date:
+            attribute: updated_at
+            condition: older_than
+            interval_type: days
+            interval: 30
+        actions:
+          status: close
+          comment: |
+            Closed after 30 more days without activity. Reopen it if it is still relevant.
+      - name: Mark inactive issues as stale
+        conditions:
+          state: opened
+          forbidden_labels:
+            - stale
+            - bug::ci
+          date:
+            attribute: updated_at
+            condition: older_than
+            interval_type: days
+            interval: 30
+        actions:
+          labels:
+            - stale
+          comment: |
+            No activity for 30 days. This will be closed in 30 days unless someone replies.
+      - name: Close stale bug::ci issues
+        conditions:
+          state: opened
+          labels:
+            - stale
+            - bug::ci
+          date:
+            attribute: updated_at
+            condition: older_than
+            interval_type: days
+            interval: 7
+        actions:
+          status: close
+          comment: |
+            Closed after 7 more days without activity, so the CI failure seems to have stopped. Reopen it if it shows up again.
+      - name: Mark inactive bug::ci issues as stale
+        conditions:
+          state: opened
+          labels:
+            - bug::ci
+          forbidden_labels:
+            - stale
+          date:
+            attribute: updated_at
+            condition: older_than
+            interval_type: days
+            interval: 7
+        actions:
+          labels:
+            - stale
+          comment: |
+            No activity for 7 days. This will be closed in 7 days unless someone replies.
+  merge_requests:
+    rules:
+      - name: Close stale MRs
+        conditions:
+          state: opened
+          labels:
+            - stale
+          date:
+            attribute: updated_at
+            condition: older_than
+            interval_type: days
+            interval: 30
+        actions:
+          status: close
+          comment: |
+            Closed after 30 more days without activity. Reopen it if it is still relevant.
+      - name: Mark inactive MRs as stale
+        conditions:
+          state: opened
+          forbidden_labels:
+            - stale
+          date:
+            attribute: updated_at
+            condition: older_than
+            interval_type: days
+            interval: 30
+        actions:
+          labels:
+            - stale
+          comment: |
+            No activity for 30 days. This will be closed in 30 days unless someone replies.
