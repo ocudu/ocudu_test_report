@@ -114,3 +114,113 @@ def test_external_logs_go_beside_each_commit_page(tmp_path):
     xr.write_commit_pages(ingested, out, {}, log_mode="external")
 
     assert (out / "commits" / SHA[:12] / "logs").is_dir()
+
+
+def _multi(lab: str, commit: str, suites: dict[str, str]) -> str:
+    """One results file holding a <testsuite> per entry of `suites` (name -> testcases)."""
+    props = (
+        f'<properties><property name="schema_version" value="1"/><property name="lab" value="{lab}"/>'
+        f'<property name="ocudu_commit" value="{commit}"/></properties>'
+    )
+    body = "".join(f'<testsuite name="{name}">{props}{cases}</testsuite>' for name, cases in suites.items())
+    return f'<?xml version="1.0"?><testsuites>{body}</testsuites>'
+
+
+def test_each_testsuite_in_a_file_stays_its_own_suite(tmp_path):
+    """Review of !97: a file with TIFG (6.2 passes) and WG11 (6.2 fails) lost the WG11 suite."""
+    pass_62 = '<testcase classname="c" name="6.2"/>'
+    fail_62 = '<testcase classname="c" name="6.2"><failure message="boom"/></testcase>'
+    _put(tmp_path, SHA[:12], "valor", "t1_a.xml", _multi("valor", SHA, {"TIFG": pass_62, "WG11": fail_62}))
+
+    suites = {s.name: s for s in xr.parse_ingested_dir(tmp_path)[SHA[:12]]}
+
+    assert sorted(suites) == ["valor / TIFG", "valor / WG11"]
+    assert [tc.status for tc in suites["valor / TIFG"].testcases] == [xr.Status.PASSED]
+    assert [tc.status for tc in suites["valor / WG11"].testcases] == [xr.Status.FAILED]
+    assert suites["valor / TIFG"].kind == "TIFG"
+    assert suites["valor / WG11"].kind == "WG11"
+
+
+def test_each_testsuite_is_labelled_from_its_own_test_plan(tmp_path):
+    """A TIFG test must not pick up WG11 feature labels, or the other way round."""
+    case = '<testcase classname="c" name="5.3"/>'
+    _put(tmp_path, SHA[:12], "valor", "t1_a.xml", _multi("valor", SHA, {"TIFG": case, "WG11": case}))
+
+    suites = {s.name: s for s in xr.parse_ingested_dir(tmp_path)[SHA[:12]]}
+    tifg_map = xr._load_feature_map(xr._THIRD_PARTY_TEST_PLANS["TIFG"])
+    wg11_map = xr._load_feature_map(xr._THIRD_PARTY_TEST_PLANS["WG11"])
+
+    assert suites["valor / TIFG"].testcases[0].labels == tifg_map.get("5.3", [])
+    assert suites["valor / WG11"].testcases[0].labels == wg11_map.get("5.3", [])
+    assert tifg_map.get("5.3")  # TIFG 5.3 maps to features, so the check above is not trivially empty
+
+
+def test_same_testsuite_name_across_files_of_one_lab_is_still_merged(tmp_path):
+    _put(tmp_path, SHA[:12], "valor", "t1_a.xml", _multi("valor", SHA, {"TIFG": PASS}))
+    _put(tmp_path, SHA[:12], "valor", "t2_b.xml", _multi("valor", SHA, {"TIFG": FAIL, "WG11": PASS}))
+
+    suites = {s.name: s for s in xr.parse_ingested_dir(tmp_path)[SHA[:12]]}
+
+    assert sorted(suites) == ["valor / TIFG", "valor / WG11"]
+    assert suites["valor / TIFG"].total == 2
+
+
+def _page_title(html_text: str) -> str:
+    return html_text.split("<title>", 1)[1].split("</title>", 1)[0]
+
+
+def test_commit_pages_say_which_commit_release_and_labs_they_show(tmp_path):
+    """Review of !97: the page title was a bare "Results" and nothing linked to the commit."""
+    ingested, out = tmp_path / "ingested", tmp_path / "public"
+    _put(ingested, SHA[:12], "valor", "t1_a.xml", _xml("valor", SHA, "TIFG", PASS))
+    _put(ingested, SHA[:12], "niwc", "t1_b.xml", _xml("niwc", SHA, "TIFG", PASS))
+    snapshots = {"snapshots": [{"ocudu_commit": SHA, "release": "26.10 (v2.1)", "uploaded_at": "", "labs": {}}]}
+    (ingested / "snapshots.json").write_text(json.dumps(snapshots), encoding="utf-8")
+
+    xr.write_commit_pages(ingested, out, {})
+
+    for name in ("report.html", "all.html"):
+        page = (out / "commits" / SHA[:12] / name).read_text(encoding="utf-8")
+        assert _page_title(page) == f"26.10 (v2.1) \u00b7 {SHA[:12]} \u00b7 niwc, valor"
+        assert f"href='https://gitlab.com/ocudu/ocudu/-/commit/{SHA}'" in page
+
+
+def test_a_commit_without_a_release_is_titled_by_its_id(tmp_path):
+    ingested, out = tmp_path / "ingested", tmp_path / "public"
+    _put(ingested, OTHER[:12], "valor", "t1_a.xml", _xml("valor", OTHER, "TIFG", PASS))
+
+    xr.write_commit_pages(ingested, out, {})
+
+    page = (out / "commits" / OTHER[:12] / "report.html").read_text(encoding="utf-8")
+    assert _page_title(page) == f"{OTHER[:12]} \u00b7 valor"
+
+
+def test_a_commit_that_is_not_a_full_sha_is_not_linked(tmp_path):
+    ingested, out = tmp_path / "ingested", tmp_path / "public"
+    text = _xml("valor", SHA, "TIFG", PASS).replace(SHA, "not-a-sha")
+    _put(ingested, SHA[:12], "valor", "t1_a.xml", text)
+
+    xr.write_commit_pages(ingested, out, {})
+
+    page = (out / "commits" / SHA[:12] / "report.html").read_text(encoding="utf-8")
+    assert "/-/commit/" not in page
+
+
+def test_page_title_text_is_escaped(tmp_path):
+    ingested, out = tmp_path / "ingested", tmp_path / "public"
+    _put(ingested, SHA[:12], "valor", "t1_a.xml", _xml("valor", SHA, "TIFG", PASS))
+    snapshots = {"snapshots": [{"ocudu_commit": SHA, "release": "<b>26.10</b>", "uploaded_at": "", "labs": {}}]}
+    (ingested / "snapshots.json").write_text(json.dumps(snapshots), encoding="utf-8")
+
+    xr.write_commit_pages(ingested, out, {})
+
+    page = (out / "commits" / SHA[:12] / "report.html").read_text(encoding="utf-8")
+    assert "<b>26.10</b>" not in page
+    assert "&lt;b&gt;26.10&lt;/b&gt;" in page
+
+
+def test_the_ci_report_keeps_its_results_title():
+    """render_html's default title is unchanged, so the existing report is byte for byte the same."""
+    page = xr.render_html([], features={})
+
+    assert _page_title(page) == "Results"

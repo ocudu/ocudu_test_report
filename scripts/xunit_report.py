@@ -816,8 +816,9 @@ def render_html(
     defaults: Optional[FilterDefaults] = None,
     log_mode: str = "inline",
     log_dir: Path | None = None,
+    title: str = "Results",
 ) -> str:
-    """Render the full HTML report from a list of Suite objects."""
+    """Render the full HTML report from a list of Suite objects. `title` is inserted as-is (escape it first)."""
     # pylint: disable=too-many-locals
     duration_total = sum(s.duration for s in suites)
     default_statuses = frozenset(defaults.statuses) if defaults and defaults.statuses else None
@@ -952,8 +953,8 @@ def render_html(
         body = "<p>No features defined.</p>"
 
     stats_html = _stat_group_html("Feature IDs", "fid-") + _stat_group_html("Tests", "tc-")
-    header = _report_header("Results", link, duration_total, stats_html)
-    return _html_doc("Results", favicon, header, body, "report.js")
+    header = _report_header(title, link, duration_total, stats_html)
+    return _html_doc(title, favicon, header, body, "report.js")
 
 
 def render_all_html(
@@ -1107,24 +1108,52 @@ def parse_third_party_dir(root: Path) -> list:
     return suites
 
 
+def _parse_xml_suites(path: Path) -> list[Suite]:
+    """One Suite per <testsuite> element of a results file, each with its own name, lab and commits.
+
+    A results file may hold several testsuites (e.g. TIFG and WG11 from one lab run), and the
+    same test id can mean different things in each, so they must not be merged the way
+    ``parse_xml`` merges a CI job's testsuites.
+    """
+    root = ET.parse(path).getroot()
+    if root.tag == "testsuites":
+        elems = root.findall("testsuite")
+    elif root.tag == "testsuite":
+        elems = [root]
+    else:
+        elems = []
+    if not elems:
+        suite = Suite(name=path.stem)
+        suite.testcases = [_parse_testcase(e) for e in root.findall(".//testcase")]
+        return [suite]
+    suites = []
+    for elem in elems:
+        suite = Suite(name=elem.get("name", "") or path.stem, kind=elem.get("name", ""))
+        suite.ocudu_commit, suite.test_commit = _parse_suite_commits(elem)
+        suite.lab = _parse_suite_property(elem, "lab")
+        suite.testcases = [_parse_testcase(e) for e in elem.findall("testcase")]
+        suites.append(suite)
+    return suites
+
+
 def parse_ingested_dir(root: Path) -> dict[str, list[Suite]]:
     """Read ingest output (<sha12>/<lab>/*.xml) into {sha12: suites}.
 
-    Files of one lab that share a ``<testsuite name>`` become one suite called
-    "<lab> / <name>", so the same name from two labs stays two suites.
+    Every <testsuite> becomes a suite called "<lab> / <name>", so the same name from two
+    labs stays two suites, and testsuites of one lab that share a name across files are merged.
     """
     commits: dict[str, list[Suite]] = {}
     for commit_dir in sorted(p for p in root.iterdir() if p.is_dir()):
         suites: dict[str, Suite] = {}
         for lab_dir in sorted(p for p in commit_dir.iterdir() if p.is_dir()):
             for xml_path in sorted(lab_dir.glob("*.xml")):
-                child = parse_xml(xml_path.stem, xml_path)
-                child.lab = child.lab or lab_dir.name
-                name = f"{child.lab} / {child.kind or xml_path.stem}"
-                suite = suites.setdefault(name, Suite(name, kind=child.kind, lab=child.lab))
-                suite.ocudu_commit = suite.ocudu_commit or child.ocudu_commit
-                suite.test_commit = suite.test_commit or child.test_commit
-                suite.testcases.extend(child.testcases)
+                for child in _parse_xml_suites(xml_path):
+                    child.lab = child.lab or lab_dir.name
+                    name = f"{child.lab} / {child.kind or xml_path.stem}"
+                    suite = suites.setdefault(name, Suite(name, kind=child.kind, lab=child.lab))
+                    suite.ocudu_commit = suite.ocudu_commit or child.ocudu_commit
+                    suite.test_commit = suite.test_commit or child.test_commit
+                    suite.testcases.extend(child.testcases)
         for suite in suites.values():
             suite.testcases = _dedupe_testcases(suite.testcases)
             suite.testcases.sort(key=lambda tc: f"{tc.classname}.{tc.name}")
@@ -1161,6 +1190,22 @@ def _commit_summary(sha12: str, suites: list[Suite], snapshot: Optional[dict] = 
     }
 
 
+OCUDU_COMMIT_URL = "https://gitlab.com/ocudu/ocudu/-/commit/"
+_FULL_SHA_RE = re.compile(r"[0-9a-f]{40}")
+
+
+def _commit_page_heading(summary: dict) -> tuple[str, str]:
+    """The (HTML-escaped title, commit link) of a commit page, so it says which commit and labs it shows.
+
+    The link is only set for a full 40-hex commit id, so a bad value never ends up in an href.
+    """
+    parts = [summary["release"]] if summary.get("release") else []
+    parts += [summary["sha12"], ", ".join(sorted(summary["labs"]))]
+    commit = str(summary.get("ocudu_commit") or "")
+    link = OCUDU_COMMIT_URL + commit if _FULL_SHA_RE.fullmatch(commit) else ""
+    return html.escape(" \u00b7 ".join(p for p in parts if p)), link
+
+
 def write_commit_pages(
     ingested: Path,
     out_dir: Path,
@@ -1187,13 +1232,17 @@ def write_commit_pages(
             log_dir = page_dir / "logs"
             log_dir.mkdir(parents=True, exist_ok=True)
         page_dir.mkdir(parents=True, exist_ok=True)
-        report = render_html(suites, features=features, favicon=favicon, log_mode=log_mode, log_dir=log_dir)
+        summary = _commit_summary(sha12, suites, snapshots.get(sha12))
+        title, link = _commit_page_heading(summary)
+        report = render_html(
+            suites, features=features, favicon=favicon, link=link, log_mode=log_mode, log_dir=log_dir, title=title
+        )
         (page_dir / "report.html").write_text(report, encoding="utf-8")
-        all_tests = render_all_html(suites, favicon=favicon, log_mode=log_mode, log_dir=log_dir)
+        all_tests = render_all_html(suites, favicon=favicon, link=link, title=title, log_mode=log_mode, log_dir=log_dir)
         (page_dir / "all.html").write_text(all_tests, encoding="utf-8")
         results = _build_results_json(suites, commit_sha=sha12)
         (page_dir / "results.json").write_text(json.dumps(results, indent=2) + "\n", encoding="utf-8")
-        summaries.append(_commit_summary(sha12, suites, snapshots.get(sha12)))
+        summaries.append(summary)
 
     summaries.sort(key=lambda s: s["uploaded_at"], reverse=True)
     index = {
