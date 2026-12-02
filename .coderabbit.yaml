@@ -1,0 +1,166 @@
+# SPDX-FileCopyrightText: Copyright (C) 2021-2026 Software Radio Systems Limited
+# SPDX-FileCopyrightText: Copyright (C) 2026 OCUDU contributors
+# SPDX-License-Identifier: BSD-3-Clause-Open-MPI
+
+# yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
+# Repo config; overrides the org-level UI settings for this repo.
+
+inheritance: true
+language: en-US
+tone_instructions: "Terse and technical; no praise or emojis. Withdraw a finding on counter-evidence (code, config, spec) or if you can't back it; else restate yours. In threads, reply only to add information or confirm a fix; never offer issues or unavailable features."
+
+reviews:
+  profile: chill
+  high_level_summary: false
+  high_level_summary_in_walkthrough: false
+  review_status: false
+  review_info: false
+  review_details: false
+  collapse_walkthrough: true
+  changed_files_summary: false
+  sequence_diagrams: false
+  estimate_code_review_effort: false
+  assess_linked_issues: false
+  related_issues: false
+  related_prs: false
+  suggested_labels: false
+  suggested_reviewers: false
+  in_progress_fortune: false
+  poem: false
+  enable_prompt_for_ai_agents: false
+  commit_status: true
+  fail_commit_status: false
+
+  auto_review:
+    enabled: true
+    drafts: false
+    auto_incremental_review: true
+    base_branches:
+      - ".*"
+    ignore_title_keywords: ["WIP", "[skip review]"]
+
+  path_filters:
+    - "!test_reports/example/**"
+    - "!public/**"
+    - "!**/*.license"
+    - "!LICENSES/**"
+
+  path_instructions:
+    - path: "**"
+      instructions: |
+        Use Major only for issues reachable in the pipelines actually run (MR validation, report generation, Pages, ci status); if an issue depends on a non-default input or a single lab, mark it Minor and name it.
+        Report a finding only with a concrete failure scenario (inputs or data leading to the wrong outcome); drop speculative ones.
+        Apply style and convention rules only to what the diff adds or changes. Flag bugs in unchanged code only when the change makes them reachable.
+        The project and its Pages site are public: never accept tokens, internal hostnames or non-public lab details in the repo or in rendered output.
+    - path: "features/**"
+      instructions: |
+        features.yaml is validated against features.schema in CI; skip schema-level nits.
+        Check that feature ids are unique and not renamed or removed without updating testplans/*.yaml, since ids are the join key for test plans and historic reports.
+        Check that ATIS-MVP scenario splits follow the <ID>-<letter> convention in features/readme.md and that release values match releases.yaml.
+    - path: "testplans/**"
+      instructions: |
+        Check that every ocudu_features entry exists in features/features.yaml and that test_id matches the section numbering of the cited spec version.
+        Descriptions and comments must be own summaries; flag text that looks copied verbatim from O-RAN or ATIS specifications.
+    - path: "{schemas/**,labs/**,releases.yaml}"
+      instructions: |
+        Schemas are an upload contract with external labs. Flag breaking changes (new required fields, narrowed formats, removed values) that do not bump schema_version or update schemas/results.md and the validators in the same MR.
+        Check that releases.yaml commits are full SHAs and that lab ids follow the documented format.
+    - path: "scripts/**/*.py"
+      instructions: |
+        black, isort, pylint, mypy and pytest run in CI via tox (line length 120); skip formatting and typing nits they would catch.
+    - path: "{scripts,.gitlab/ci}/**/*.py"
+      instructions: |
+        Result XML comes from external labs and is untrusted: check XML parsing rejects DOCTYPE/entities, and that every value rendered into HTML or JS is escaped.
+        Check that tokens are never printed or written to artifacts, and that best-effort steps (history, comparison, manifest) fail soft while validation fails hard.
+        Check that results from different releases, labs or commits are not merged or attributed to the wrong feature.
+    - path: "scripts/**/*.{js,css}"
+      instructions: |
+        Check for DOM injection from report data (innerHTML with unescaped test names, messages or logs) and that the report stays self-contained.
+    - path: "tests/**"
+      instructions: |
+        Focus on whether the test exercises the intended branch and whether assertions can pass trivially. Do not ask for more tests on test code.
+    - path: "test_reports/third_party/**"
+      instructions: |
+        Third-party results must pass scripts/validate_results.py and come from a lab registered in labs/labs.yaml. Do not review test outcomes.
+    - path: "{.gitlab-ci.yml,.gitlab/**}"
+      instructions: |
+        GitLab CI. Check rules and spec:inputs, that jobs still run on the intended pipelines (MR, web/API, schedules), and that schedule descriptions in .gitlab/main.tf still match the regexes in job rules. Do not flag rules for schedules main.tf does not define (e.g. "testing"); they may be created outside it.
+        Check token scope: CI_JOB_TOKEN vs GITLAB_TOKEN as documented in the generate-report job.
+
+  tools:
+    # CI runs black/isort/pylint/mypy/pytest, yamllint and schema validation; these add separate analyzers.
+    pylint:
+      enabled: true
+    ruff:
+      enabled: false
+    flake8:
+      enabled: false
+    shellcheck:
+      enabled: true
+    yamllint:
+      enabled: true
+    markdownlint:
+      enabled: true
+    tflint:
+      enabled: true
+    gitleaks:
+      enabled: true
+    clang:
+      enabled: false
+    cppcheck:
+      enabled: false
+    languagetool:
+      enabled: false
+
+  finishing_touches:
+    autofix:
+      enabled: false
+    docstrings:
+      enabled: false
+    unit_tests:
+      enabled: false
+
+  pre_merge_checks:
+    title:
+      mode: "off"
+    description:
+      mode: "off"
+    docstrings:
+      mode: "off"
+    issue_assessment:
+      mode: "off"
+    custom_checks:
+      - name: "MR scope and size"
+        mode: warning
+        instructions: |
+          Count changed lines (added + removed), ignoring test_reports/** and *.license files.
+          Group changed non-test files into areas: features/, testplans/, schemas/ with labs/ and releases.yaml, scripts/ (report rendering and ingest), CI (.gitlab-ci.yml, .gitlab/).
+
+          Fail if either holds:
+          1. More than 1000 changed lines (size/XXL), excluding pure data additions to features.yaml or testplans/*.yaml.
+          2. Three or more areas have substantive changes. Changes limited to id renames propagated across files, call-site updates or wiring do not count as substantive.
+
+          On failure, propose a split into smaller MRs in dependency order, one line each: title and the files or areas it would contain.
+          Otherwise pass.
+
+chat:
+  art: false
+  auto_reply: true
+  allow_non_org_members: false
+
+knowledge_base:
+  code_guidelines:
+    enabled: true
+    filePatterns:
+      - files: "README.md"
+        applyTo: "**"
+      - files: "features/readme.md"
+        applyTo: "features/**,testplans/**"
+      - files: "schemas/results.md"
+        applyTo: "schemas/**,labs/**,releases.yaml,test_reports/**,scripts/validate_results.py,scripts/ingest_results.py"
+  learnings:
+    scope: local
+  issues:
+    scope: local
+  pull_requests:
+    scope: local
