@@ -7,59 +7,23 @@
 #
 # Stale rules: "no activity" means updated_at is older than N days. Adding the
 # stale label and its comment updates the item, so the close waits a full
-# period more, and any reply restarts the count. bug::ci issues use 7 + 7 days
-# instead of 30 + 30 (a bot comments on them every day the failure shows up).
+# period more, and any reply restarts the count.
+#   - bug::ci issues, any author: stale after 7 days, closed 7 days later
+#     (a bot comments on them every day the failure shows up).
+#   - Authors outside the item's project: stale after 30 days, closed 30 days later.
+#   - Members of the item's project (direct or inherited from the ocudu group):
+#     stale after 3 months (issues) or 30 days (MRs), never closed automatically.
+#   - Confidential issues are never marked stale or closed.
+#
+# Membership uses GET /projects/:id/members/all/:user_id, which includes
+# inherited members. The built-in author_member condition cannot do this: it
+# takes a fixed source_id and only sees direct members. A non-member gets a
+# 404, returned as [{"message" => ...}] without an "id", hence the id check.
+# Responses are cached per URL, so each (project, author) pair is fetched once.
 
 resource_rules:
   issues:
     rules:
-      - name: Close stale issues
-        conditions:
-          state: opened
-          labels:
-            - stale
-          forbidden_labels:
-            - bug::ci
-          date:
-            attribute: updated_at
-            condition: older_than
-            interval_type: days
-            interval: 30
-        actions:
-          status: close
-          comment: |
-            Closed after 30 more days without activity. Reopen it if it is still relevant.
-      - name: Mark inactive issues as stale
-        conditions:
-          state: opened
-          forbidden_labels:
-            - stale
-            - bug::ci
-          date:
-            attribute: updated_at
-            condition: older_than
-            interval_type: days
-            interval: 30
-        actions:
-          labels:
-            - stale
-          comment: |
-            No activity for 30 days. This will be closed in 30 days unless someone replies.
-      - name: Close stale bug::ci issues
-        conditions:
-          state: opened
-          labels:
-            - stale
-            - bug::ci
-          date:
-            attribute: updated_at
-            condition: older_than
-            interval_type: days
-            interval: 7
-        actions:
-          status: close
-          comment: |
-            Closed after 7 more days without activity, so the CI failure seems to have stopped. Reopen it if it shows up again.
       - name: Mark inactive bug::ci issues as stale
         conditions:
           state: opened
@@ -72,28 +36,94 @@ resource_rules:
             condition: older_than
             interval_type: days
             interval: 7
+          ruby: '!resource[:confidential]'
         actions:
           labels:
             - stale
           comment: |
             No activity for 7 days. This will be closed in 7 days unless someone replies.
-  merge_requests:
-    rules:
-      - name: Close stale MRs
+      - name: Close stale bug::ci issues
         conditions:
           state: opened
           labels:
             - stale
+            - bug::ci
+          date:
+            attribute: updated_at
+            condition: older_than
+            interval_type: days
+            interval: 7
+          ruby: '!resource[:confidential]'
+        actions:
+          status: close
+          comment: |
+            Closed after 7 more days without activity, so the CI failure seems to have stopped. Reopen it if it shows up again.
+      - name: Mark inactive issues from outside the project as stale
+        conditions:
+          state: opened
+          forbidden_labels:
+            - stale
+            - bug::ci
           date:
             attribute: updated_at
             condition: older_than
             interval_type: days
             interval: 30
+          ruby: |
+            !resource[:confidential] && (
+              member = network.query_api_cached("#{network.options.host_url}/api/#{network.options.api_version}/projects/#{resource[:project_id]}/members/all/#{resource[:author][:id]}").first
+              member.nil? || member[:id].nil?
+            )
+        actions:
+          labels:
+            - stale
+          comment: |
+            No activity for 30 days. This will be closed in 30 days unless someone replies.
+      - name: Close stale issues from outside the project
+        conditions:
+          state: opened
+          labels:
+            - stale
+          forbidden_labels:
+            - bug::ci
+          date:
+            attribute: updated_at
+            condition: older_than
+            interval_type: days
+            interval: 30
+          ruby: |
+            !resource[:confidential] && (
+              member = network.query_api_cached("#{network.options.host_url}/api/#{network.options.api_version}/projects/#{resource[:project_id]}/members/all/#{resource[:author][:id]}").first
+              member.nil? || member[:id].nil?
+            )
         actions:
           status: close
           comment: |
             Closed after 30 more days without activity. Reopen it if it is still relevant.
-      - name: Mark inactive MRs as stale
+      - name: Mark inactive issues from project members as stale
+        conditions:
+          state: opened
+          forbidden_labels:
+            - stale
+            - bug::ci
+          date:
+            attribute: updated_at
+            condition: older_than
+            interval_type: months
+            interval: 3
+          ruby: |
+            !resource[:confidential] && (
+              member = network.query_api_cached("#{network.options.host_url}/api/#{network.options.api_version}/projects/#{resource[:project_id]}/members/all/#{resource[:author][:id]}").first
+              !(member.nil? || member[:id].nil?)
+            )
+        actions:
+          labels:
+            - stale
+          comment: |
+            No activity for 3 months, so this has been marked as stale. It will not be closed automatically: close it if it is no longer relevant.
+  merge_requests:
+    rules:
+      - name: Mark inactive MRs from outside the project as stale
         conditions:
           state: opened
           forbidden_labels:
@@ -103,8 +133,46 @@ resource_rules:
             condition: older_than
             interval_type: days
             interval: 30
+          ruby: |
+            member = network.query_api_cached("#{network.options.host_url}/api/#{network.options.api_version}/projects/#{resource[:project_id]}/members/all/#{resource[:author][:id]}").first
+            member.nil? || member[:id].nil?
         actions:
           labels:
             - stale
           comment: |
             No activity for 30 days. This will be closed in 30 days unless someone replies.
+      - name: Close stale MRs from outside the project
+        conditions:
+          state: opened
+          labels:
+            - stale
+          date:
+            attribute: updated_at
+            condition: older_than
+            interval_type: days
+            interval: 30
+          ruby: |
+            member = network.query_api_cached("#{network.options.host_url}/api/#{network.options.api_version}/projects/#{resource[:project_id]}/members/all/#{resource[:author][:id]}").first
+            member.nil? || member[:id].nil?
+        actions:
+          status: close
+          comment: |
+            Closed after 30 more days without activity. Reopen it if it is still relevant.
+      - name: Mark inactive MRs from project members as stale
+        conditions:
+          state: opened
+          forbidden_labels:
+            - stale
+          date:
+            attribute: updated_at
+            condition: older_than
+            interval_type: days
+            interval: 30
+          ruby: |
+            member = network.query_api_cached("#{network.options.host_url}/api/#{network.options.api_version}/projects/#{resource[:project_id]}/members/all/#{resource[:author][:id]}").first
+            !(member.nil? || member[:id].nil?)
+        actions:
+          labels:
+            - stale
+          comment: |
+            No activity for 30 days, so this has been marked as stale. It will not be closed automatically: close it if it is no longer relevant.
