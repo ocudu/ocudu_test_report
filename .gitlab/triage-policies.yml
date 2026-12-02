@@ -35,13 +35,13 @@ resource_rules:
             attribute: updated_at
             condition: older_than
             interval_type: days
-            interval: 7
+            interval: 15
           ruby: '!resource[:confidential]'
         actions:
           labels:
             - stale
           comment: |
-            No activity for 7 days. This will be closed in 7 days unless someone replies.
+            No activity for 15 days. This will be closed in 15 days unless someone replies.
       - name: Close stale bug::ci issues
         conditions:
           state: opened
@@ -52,12 +52,12 @@ resource_rules:
             attribute: updated_at
             condition: older_than
             interval_type: days
-            interval: 7
+            interval: 15
           ruby: '!resource[:confidential]'
         actions:
           status: close
           comment: |
-            Closed after 7 more days without activity, so the CI failure seems to have stopped. Reopen it if it shows up again.
+            Closed after 15 more days without activity. Reopen if the issue is still relevant.
       - name: Mark inactive issues from outside the project as stale
         conditions:
           state: opened
