@@ -434,6 +434,7 @@ triage:
         $([ "$TRIAGE_DRY_RUN" = "false" ] || echo --dry-run)
   rules:
     - if: $CI_PIPELINE_SCHEDULE_DESCRIPTION =~ /^ci status/ && $GITLAB_TOKEN
+    - if: $ON_MR
 
 pages:
   extends: generate-report
