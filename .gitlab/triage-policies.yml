@@ -5,11 +5,10 @@
 # gitlab-triage rules, run daily by the "triage" job in .gitlab-ci.yml
 # against every project of the ocudu group.
 #
-# Unassigned merge requests:
-#   - Author is not a member of the MR's project and the MR is not a draft:
-#     add the triage label.
-#   - Author is a member of the MR's project (drafts included): assign the MR
-#     to its author.
+# Open merge requests:
+#   - No reviewers, not a draft, and the author is not a member of the MR's
+#     project: add the triage label.
+#   - No assignee (any author, drafts included): assign the MR to its author.
 #
 # Membership uses GET /projects/:id/members/all/:user_id, which includes
 # inherited members. The built-in author_member condition cannot do this: it
@@ -19,28 +18,24 @@
 resource_rules:
   merge_requests:
     rules:
-      - name: Label unassigned MRs from outside the project for triage
+      - name: Label MRs from outside the project with no reviewers for triage
         conditions:
           state: opened
           draft: false
           forbidden_labels:
             - triage
           ruby: |
-            resource[:assignees].blank? && (
+            resource[:reviewers].blank? && (
               member = network.query_api_cached("#{network.options.host_url}/api/#{network.options.api_version}/projects/#{resource[:project_id]}/members/all/#{resource[:author][:id]}").first
               member.nil? || member[:id].nil?
             )
         actions:
           labels:
             - triage
-      - name: Assign unassigned MRs from project members to their author
+      - name: Assign unassigned MRs to their author
         conditions:
           state: opened
-          ruby: |
-            resource[:assignees].blank? && (
-              member = network.query_api_cached("#{network.options.host_url}/api/#{network.options.api_version}/projects/#{resource[:project_id]}/members/all/#{resource[:author][:id]}").first
-              !(member.nil? || member[:id].nil?)
-            )
-        actions:
+          ruby: resource[:assignees].blank?
+cp /tmp/claude-1000/-home-ivvima-dev-ocudu-test-report/f43fa6d1-f7cd-48a3-a82e-cd939bb45637/scratchpad/bot-mr/triage-policies.yml /home/ivvima/dev/ocudu_test_report/.gitlab/triage-policies.yml        actions:
           assignees:
             - "#{resource[:author][:username]}"
