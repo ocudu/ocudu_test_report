@@ -435,6 +435,7 @@ triage:
   rules:
     - if: $CI_PIPELINE_SCHEDULE_DESCRIPTION =~ /^ci status/ && $GITLAB_TOKEN
     - if: $ON_MR
+    - if: $ON_WEB
 
 pages:
   extends: generate-report
