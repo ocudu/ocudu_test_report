@@ -108,7 +108,7 @@ resource_rules:
           labels:
             - stale
           comment: |
-            @#{resource[:author][:username]} This merge request has had no activity for 30 days, so it has been marked as stale. It will be closed if there is no activity in the next 60 days. Any new activity (a comment, a push...) removes the `stale` label.
+            This merge request has had no activity for 30 days, so it has been marked as stale. It will be closed if there is no activity in the next 60 days. Any new activity (a comment, a push...) removes the `stale` label.
       - name: Mark inactive MRs from project members as stale
         conditions:
           state: opened
@@ -126,4 +126,4 @@ resource_rules:
           labels:
             - stale
           comment: |
-            @#{resource[:author][:username]} This merge request has had no activity for 30 days. Please check whether it is still relevant and close it if it is not. It will not be closed automatically; any new activity removes the `stale` label.
+            This merge request has had no activity for 30 days. Please check whether it is still relevant and close it if it is not. It will not be closed automatically; any new activity removes the `stale` label.
