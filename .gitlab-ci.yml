@@ -417,7 +417,7 @@ ci status:
 
 # Daily triage of issues and MRs across the ocudu group (rules in .gitlab/triage-policies.yml).
 triage:
-  stage: build
+  stage: ci
   image: ruby:3.3-slim
   variables:
     GIT_DEPTH: 1
