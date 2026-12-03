@@ -36,6 +36,6 @@ resource_rules:
         conditions:
           state: opened
           ruby: resource[:assignees].blank?
-cp /tmp/claude-1000/-home-ivvima-dev-ocudu-test-report/f43fa6d1-f7cd-48a3-a82e-cd939bb45637/scratchpad/bot-mr/triage-policies.yml /home/ivvima/dev/ocudu_test_report/.gitlab/triage-policies.yml        actions:
+        actions:
           assignees:
             - "#{resource[:author][:username]}"
