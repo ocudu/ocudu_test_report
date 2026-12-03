@@ -9,11 +9,24 @@
 #   - No reviewers, not a draft, and the author is not a member of the MR's
 #     project: add the triage label.
 #   - No assignee (any author, drafts included): assign the MR to its author.
+#   - Inactive (drafts included): add the stale label and a comment. MRs from
+#     members are only asked to check if they are still relevant; MRs from
+#     non-members are warned and closed if they stay stale.
+#   - Stale with new activity: remove the stale label. Activity is any note
+#     (comments and system notes such as pushes or edits) newer than the label,
+#     not written by the bot itself.
+#
+# Rules run in order and each one fetches its MRs when it runs, so the stale
+# label is removed before closing, and closing happens before labelling.
 #
 # Membership uses GET /projects/:id/members/all/:user_id, which includes
 # inherited members. The built-in author_member condition cannot do this: it
 # takes a fixed source_id and only sees direct members. A non-member gets a
 # 404, returned as [{"message" => ...}] without an "id", hence the id check.
+#
+# The time the stale label was added comes from the MR's resource label
+# events. Notes within a minute of it are ignored, so the system note of
+# someone adding the label by hand does not count as activity.
 
 resource_rules:
   merge_requests:
@@ -39,3 +52,78 @@ resource_rules:
         actions:
           assignees:
             - "#{resource[:author][:username]}"
+      - name: Remove the stale label from MRs with new activity
+        conditions:
+          state: opened
+          labels:
+            - stale
+          ruby: |
+            api = "#{network.options.host_url}/api/#{network.options.api_version}"
+            mr = "#{api}/projects/#{resource[:project_id]}/merge_requests/#{resource[:iid]}"
+            added = network.query_api_cached("#{mr}/resource_label_events?per_page=100")
+              .select { |e| e[:action] == "add" && e.dig(:label, :name) == "stale" }
+              .map { |e| Time.parse(e[:created_at]) }
+              .max
+            bot = network.query_api_cached("#{api}/user").first[:id]
+            !added.nil? && network.query_api_cached("#{mr}/notes?per_page=100").any? { |n|
+              n.dig(:author, :id) != bot && Time.parse(n[:created_at]) > added + 1.minute
+            }
+        actions:
+          remove_labels:
+            - stale
+      - name: Close stale MRs from outside the project
+        conditions:
+          state: opened
+          labels:
+            - stale
+          ruby: |
+            api = "#{network.options.host_url}/api/#{network.options.api_version}"
+            mr = "#{api}/projects/#{resource[:project_id]}/merge_requests/#{resource[:iid]}"
+            added = network.query_api_cached("#{mr}/resource_label_events?per_page=100")
+              .select { |e| e[:action] == "add" && e.dig(:label, :name) == "stale" }
+              .map { |e| Time.parse(e[:created_at]) }
+              .max
+            !added.nil? && added < 60.days.ago && (
+              member = network.query_api_cached("#{api}/projects/#{resource[:project_id]}/members/all/#{resource[:author][:id]}").first
+              member.nil? || member[:id].nil?
+            )
+        actions:
+          status: close
+          comment: |
+            Closed after 60 more days without activity. Feel free to reopen it if it is still relevant.
+      - name: Mark inactive MRs from outside the project as stale
+        conditions:
+          state: opened
+          forbidden_labels:
+            - stale
+          date:
+            attribute: updated_at
+            condition: older_than
+            interval_type: days
+            interval: 30
+          ruby: |
+            member = network.query_api_cached("#{network.options.host_url}/api/#{network.options.api_version}/projects/#{resource[:project_id]}/members/all/#{resource[:author][:id]}").first
+            member.nil? || member[:id].nil?
+        actions:
+          labels:
+            - stale
+          comment: |
+            @#{resource[:author][:username]} This merge request has had no activity for 30 days, so it has been marked as stale. It will be closed if there is no activity in the next 60 days. Any new activity (a comment, a push...) removes the `stale` label.
+      - name: Mark inactive MRs from project members as stale
+        conditions:
+          state: opened
+          forbidden_labels:
+            - stale
+          date:
+            attribute: updated_at
+            condition: older_than
+            interval_type: days
+            interval: 30
+          ruby: |
+            member = network.query_api_cached("#{network.options.host_url}/api/#{network.options.api_version}/projects/#{resource[:project_id]}/members/all/#{resource[:author][:id]}").first
+            !(member.nil? || member[:id].nil?)
+        actions:
+          labels:
+            - stale
+          comment: |
+            @#{resource[:author][:username]} This merge request has had no activity for 30 days. Please check whether it is still relevant and close it if it is not. It will not be closed automatically; any new activity removes the `stale` label.

@@ -394,7 +394,7 @@ generate-report:
 
 # Status of the group's scheduled pipelines and their AI triage, on top of the wiki page "CI status".
 ci status:
-  stage: build
+  stage: ci
   image: python:3.12-slim
   timeout: 1h 15m  # --wait 60
   variables:
@@ -421,7 +421,7 @@ triage:
   image: ruby:3.3-slim
   variables:
     GIT_DEPTH: 1
-    TRIAGE_DRY_RUN: "false"
+    TRIAGE_DRY_RUN: "true"
   before_script:
     - gem install gitlab-triage --no-document
   script:
@@ -434,6 +434,8 @@ triage:
         $([ "$TRIAGE_DRY_RUN" = "false" ] || echo --dry-run)
   rules:
     - if: $CI_PIPELINE_SCHEDULE_DESCRIPTION =~ /^ci status/ && $GITLAB_TOKEN
+    - if: $ON_MR
+    - if: $ON_WEB
 
 pages:
   extends: generate-report
