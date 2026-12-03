@@ -124,3 +124,35 @@ class TestMain:
         content = out.read_text()
         assert "26.04" in content
         assert "26.03" in content
+
+
+# ---------------------------------------------------------------------------
+# --home: a link back to the front page, for when this page moves to /ocudu-ci
+# ---------------------------------------------------------------------------
+
+
+class TestHomeLink:
+    def test_off_by_default_so_the_page_is_unchanged(self):
+        page = gen_index._generate([])
+
+        assert 'class="tab home"' not in page
+        assert page == gen_index._generate([], home="")
+
+    def test_adds_a_home_link_first_in_the_nav(self):
+        page = gen_index._generate(["26.04"], home="./")
+
+        assert '<a class="tab home" href="./">Home</a>' in page
+        assert page.index('class="tab home"') < page.index('data-version="latest"')
+
+    def test_home_url_is_escaped(self):
+        page = gen_index._generate([], home='"><script>x</script>')
+
+        assert "<script>x</script>" not in page
+
+    def test_cli_flag(self, tmp_path, monkeypatch):
+        out = tmp_path / "ocudu-ci.html"
+        monkeypatch.setattr(sys, "argv", ["gen_index.py", "--home", "./", "-o", str(out)])
+
+        gen_index._main()
+
+        assert 'class="tab home"' in out.read_text(encoding="utf-8")

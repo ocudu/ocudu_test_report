@@ -19,6 +19,7 @@ Each --historic value adds a version pill and links to historic_<version>/ sub-r
 import argparse
 import json
 import sys
+from html import escape as html_escape
 from pathlib import Path
 
 
@@ -26,7 +27,7 @@ def _safe(version: str) -> str:
     return version.replace(" ", "_")
 
 
-def _generate(historic: list[str]) -> str:
+def _generate(historic: list[str], home: str = "") -> str:
     versions = ["latest"] + [v.strip() for v in historic if v.strip()]
 
     version_pages: dict[str, dict[str, str]] = {}
@@ -44,6 +45,8 @@ def _generate(historic: list[str]) -> str:
         f'      <a class="tab" data-version="{v}" href="#">{"Latest" if v == "latest" else v}</a>' for v in versions
     )
     third_party_tab_html = '      <a class="tab" data-fixed="third_party" href="#">Third Party</a>'
+    # A link back to the front page once this navigator is served at /ocudu-ci. Off by default.
+    home_tab_html = f'      <a class="tab home" href="{html_escape(home, quote=True)}">Home</a>\n' if home else ""
 
     versions_js = json.dumps(versions)
     version_pages_js = json.dumps(version_pages)
@@ -83,7 +86,7 @@ SPDX-License-Identifier: BSD-3-Clause-Open-MPI
 <body>
   <nav>
     <div class="nav-left">
-{nav_version_tabs}
+{home_tab_html}{nav_version_tabs}
 {third_party_tab_html}
       <a class="tab" data-fixed="history" href="#">History</a>
     </div>
@@ -602,6 +605,12 @@ def _main() -> None:
         help="Historic version labels to include (e.g. 26.04 26.03)",
     )
     parser.add_argument(
+        "--home",
+        default="",
+        metavar="URL",
+        help="Add a Home link to this URL (the front page), for when this page is served at /ocudu-ci",
+    )
+    parser.add_argument(
         "-o",
         "--output",
         type=Path,
@@ -610,7 +619,7 @@ def _main() -> None:
     )
     args = parser.parse_args()
 
-    html = _generate(args.historic or [])
+    html = _generate(args.historic or [], home=args.home)
 
     if args.output:
         args.output.parent.mkdir(parents=True, exist_ok=True)
