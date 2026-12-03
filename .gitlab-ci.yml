@@ -415,6 +415,26 @@ ci status:
   rules:
     - if: $CI_PIPELINE_SCHEDULE_DESCRIPTION =~ /^ci status/ && $GITLAB_TOKEN
 
+# Daily triage of issues and MRs across the ocudu group (rules in .gitlab/triage-policies.yml).
+triage:
+  stage: build
+  image: ruby:3.3-slim
+  variables:
+    GIT_DEPTH: 1
+    TRIAGE_DRY_RUN: "false"
+  before_script:
+    - gem install gitlab-triage --no-document
+  script:
+    - gitlab-triage
+        --token "$GITLAB_TOKEN"
+        --host-url "$CI_SERVER_URL"
+        --source groups
+        --source-id ocudu
+        --policies-file .gitlab/triage-policies.yml
+        $([ "$TRIAGE_DRY_RUN" = "false" ] || echo --dry-run)
+  rules:
+    - if: $CI_PIPELINE_SCHEDULE_DESCRIPTION =~ /^ci status/ && $GITLAB_TOKEN
+
 pages:
   extends: generate-report
   stage: build

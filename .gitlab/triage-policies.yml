@@ -1,0 +1,46 @@
+# SPDX-FileCopyrightText: Copyright (C) 2021-2026 Software Radio Systems Limited
+# SPDX-FileCopyrightText: Copyright (C) 2026 OCUDU contributors
+# SPDX-License-Identifier: BSD-3-Clause-Open-MPI
+
+# gitlab-triage rules, run daily by the "triage" job in .gitlab-ci.yml
+# against every project of the ocudu group.
+#
+# Unassigned merge requests:
+#   - Author is not a member of the MR's project and the MR is not a draft:
+#     add the triage label.
+#   - Author is a member of the MR's project (drafts included): assign the MR
+#     to its author.
+#
+# Membership uses GET /projects/:id/members/all/:user_id, which includes
+# inherited members. The built-in author_member condition cannot do this: it
+# takes a fixed source_id and only sees direct members. A non-member gets a
+# 404, returned as [{"message" => ...}] without an "id", hence the id check.
+
+resource_rules:
+  merge_requests:
+    rules:
+      - name: Label unassigned MRs from outside the project for triage
+        conditions:
+          state: opened
+          draft: false
+          forbidden_labels:
+            - triage
+          ruby: |
+            resource[:assignees].blank? && (
+              member = network.query_api_cached("#{network.options.host_url}/api/#{network.options.api_version}/projects/#{resource[:project_id]}/members/all/#{resource[:author][:id]}").first
+              member.nil? || member[:id].nil?
+            )
+        actions:
+          labels:
+            - triage
+      - name: Assign unassigned MRs from project members to their author
+        conditions:
+          state: opened
+          ruby: |
+            resource[:assignees].blank? && (
+              member = network.query_api_cached("#{network.options.host_url}/api/#{network.options.api_version}/projects/#{resource[:project_id]}/members/all/#{resource[:author][:id]}").first
+              !(member.nil? || member[:id].nil?)
+            )
+        actions:
+          assignees:
+            - "#{resource[:author][:username]}"
