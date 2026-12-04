@@ -5,6 +5,13 @@
 # gitlab-triage rules, run daily by the "triage" job in .gitlab-ci.yml
 # against every project of the ocudu group.
 #
+# Open issues with no assignee (confidential issues are skipped):
+#   - Author is a member of the issue's project and not a bot: assign the issue
+#     to its author.
+#   - Author is not a member, or is a bot: add the triage label.
+# Open issues with the triage label and an assignee (not confidential): remove
+# the triage label.
+#
 # Open merge requests:
 #   - No reviewers, not a draft, and the author is not a member of the MR's
 #     project: add the triage label.
@@ -30,6 +37,45 @@
 # someone adding the label by hand does not count as activity.
 
 resource_rules:
+  issues:
+    rules:
+      - name: Label unassigned issues from outside the project or bots for triage
+        conditions:
+          state: opened
+          forbidden_labels:
+            - triage
+          ruby: |
+            !resource[:confidential] && resource[:assignees].blank? && (
+              member = network.query_api_cached("#{network.options.host_url}/api/#{network.options.api_version}/projects/#{resource[:project_id]}/members/all/#{resource[:author][:id]}").first
+              member.nil? || member[:id].nil? ||
+                resource[:author][:username].match?(/\A(group|project)_\d+_bot_|\Aservice_account_/) ||
+                network.query_api_cached("#{network.options.host_url}/api/#{network.options.api_version}/users/#{resource[:author][:id]}").first&.dig(:bot)
+            )
+        actions:
+          labels:
+            - triage
+      - name: Assign unassigned issues from project members (not bots) to their author
+        conditions:
+          state: opened
+          ruby: |
+            !resource[:confidential] && resource[:assignees].blank? && !(
+              member = network.query_api_cached("#{network.options.host_url}/api/#{network.options.api_version}/projects/#{resource[:project_id]}/members/all/#{resource[:author][:id]}").first
+              member.nil? || member[:id].nil? ||
+                resource[:author][:username].match?(/\A(group|project)_\d+_bot_|\Aservice_account_/) ||
+                network.query_api_cached("#{network.options.host_url}/api/#{network.options.api_version}/users/#{resource[:author][:id]}").first&.dig(:bot)
+            )
+        actions:
+          assignees:
+            - "#{resource[:author][:username]}"
+      - name: Remove the triage label from issues that have an assignee
+        conditions:
+          state: opened
+          labels:
+            - triage
+          ruby: '!resource[:confidential] && resource[:assignees].present?'
+        actions:
+          remove_labels:
+            - triage
   merge_requests:
     rules:
       - name: Label MRs from outside the project with no reviewers for triage
