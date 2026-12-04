@@ -408,12 +408,17 @@ ci status:
     - if [ -n "$SLACK_WEBHOOK_URL" ]; then
         python3 .gitlab/ci/slack_post.py ci_status.md;
       fi
+  needs:
+    - job: triage
+      optional: true
+      artifacts: false
   artifacts:
     paths:
       - ci_status.md
     when: always
   rules:
     - if: $CI_PIPELINE_SCHEDULE_DESCRIPTION =~ /^ci status/ && $GITLAB_TOKEN
+      when: always
 
 # Daily triage of issues and MRs across the ocudu group (rules in .gitlab/triage-policies.yml).
 triage:
