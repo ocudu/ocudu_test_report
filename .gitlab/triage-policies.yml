@@ -8,6 +8,7 @@
 # Open merge requests:
 #   - No reviewers, not a draft, and the author is not a member of the MR's
 #     project: add the triage label.
+#   - Has the triage label and at least one reviewer: remove the triage label.
 #   - No assignee (any author, drafts included): assign the MR to its author.
 #   - Inactive (drafts included): add the stale label and a comment. MRs from
 #     members are only asked to check if they are still relevant; MRs from
@@ -44,6 +45,15 @@ resource_rules:
             )
         actions:
           labels:
+            - triage
+      - name: Remove the triage label from MRs that have reviewers
+        conditions:
+          state: opened
+          labels:
+            - triage
+          ruby: resource[:reviewers].present?
+        actions:
+          remove_labels:
             - triage
       - name: Assign unassigned MRs to their author
         conditions:
@@ -84,7 +94,7 @@ resource_rules:
               .map { |e| Time.parse(e[:created_at]) }
               .max
             !added.nil? && added < 60.days.ago && (
-              member = network.query_api_cached("#{api}/projects/#{resource[:project_id]}/members/all/#{resource[:author][:id]}").first
+              member = network.query_api("#{api}/projects/#{resource[:project_id]}/members/all/#{resource[:author][:id]}").first
               member.nil? || member[:id].nil?
             )
         actions:
