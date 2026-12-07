@@ -45,59 +45,55 @@ _SLUG_RE = re.compile(r"[0-9A-Za-z][0-9A-Za-z._-]*")
 _SHA12_RE = re.compile(r"[0-9a-f]{12}")
 _DASH = "\u2014"
 _REPO_ROOT = Path(__file__).resolve().parent.parent
+_STYLE_CSS = Path(__file__).resolve().parent / "style.css"
+_NATURAL_RE = re.compile(r"(\d+)")
 
-# Same palette as the report pages (style.css).
-_CSS = """
-:root{color-scheme:dark;--bg:#0b1120;--tile:#111a2e;--tile-hi:#16213a;--well:#0d1527;--line:#1f2b44;
---ring:rgba(148,163,184,.14);--text:#e2e8f0;--sub:#cbd5e1;--muted:#8b9ab3;--accent:#e0a82e;--good:#6bcb77;
---warn:#fb923c;--bad:#f87171;--ci:#7dd3fc;--tp:#c4b5fd;--mono:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
-*{box-sizing:border-box;margin:0;padding:0;scrollbar-color:var(--line) transparent}
-::selection{background:rgba(224,168,46,.3)}
-body{font:14px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;background:var(--bg);color:var(--text)}
-main{max-width:76rem;margin-inline:auto;padding:32px 32px 64px}
-a{color:inherit;text-decoration:underline;text-decoration-color:var(--line);text-underline-offset:3px}
+# Page-specific rules on top of the report's style.css, written against its variables.
+PAGE_CSS = """
+body{font-size:14px}
+main{max-width:76rem;margin-inline:auto}
+a{color:inherit;text-decoration:underline;text-decoration-color:var(--border);text-underline-offset:3px}
 a:hover{text-decoration-color:var(--accent)}
 :focus-visible{outline:2px solid var(--accent);outline-offset:2px}
-.crumbs{color:var(--muted);font-size:.8125rem;margin-bottom:14px}
+.crumbs{color:var(--text-muted);font-size:.8125rem;margin-bottom:14px}
 .title{display:flex;align-items:center;gap:12px}
 h1{font-size:1.5rem;line-height:1.2}
-h2{font-size:1rem;margin:32px 0 12px;display:flex;align-items:center;gap:10px}
-.lead{color:var(--muted);margin-top:6px}
-.kind{display:inline-block;padding:1px 7px;font:600 10.5px var(--mono);letter-spacing:.04em;text-transform:uppercase}
-.kind.ci{color:var(--ci);background:rgba(125,211,252,.08);box-shadow:inset 0 0 0 1px rgba(125,211,252,.3)}
-.kind.tp{color:var(--tp);background:rgba(196,181,253,.08);box-shadow:inset 0 0 0 1px rgba(196,181,253,.3)}
-.tabs{display:flex;margin:24px 0 16px;box-shadow:inset 0 -1px 0 var(--line)}
-.tabs a{padding:10px 16px;color:var(--muted);text-decoration:none}
+h2{font-size:1rem;margin:28px 0 12px;display:flex;align-items:center;gap:10px}
+.lead{color:var(--text-muted);margin-top:6px}
+.kind{display:inline-block;padding:1px 7px;border-radius:var(--radius-sm);font-size:.72em;font-weight:700;
+letter-spacing:.04em;text-transform:uppercase}
+.kind.ci{color:#7dd3fc;background:rgba(125,211,252,.1);border:1px solid rgba(125,211,252,.3)}
+.kind.tp{color:#c4b5fd;background:rgba(196,181,253,.1);border:1px solid rgba(196,181,253,.3)}
+.tabs{display:flex;margin:24px 0 16px;border-bottom:1px solid var(--border)}
+.tabs a{padding:10px 16px;margin-bottom:-1px;color:var(--text-muted);text-decoration:none;border-bottom:2px solid transparent}
 .tabs a:hover{color:var(--text)}
-.tabs .n{font:12px var(--mono);margin-left:4px}
-.tabs a[href="#results"],body:has(#rejected:target) .tabs a[href="#rejected"]{color:var(--text);box-shadow:inset 0 -2px 0 var(--accent)}
-body:has(#rejected:target) .tabs a[href="#results"]{color:var(--muted);box-shadow:none}
+.tabs .n{font-size:.85em;margin-left:6px;color:var(--text-dim)}
+.tabs a[href="#results"],body:has(#rejected:target) .tabs a[href="#rejected"]{color:var(--accent);border-bottom-color:var(--accent)}
+body:has(#rejected:target) .tabs a[href="#results"]{color:var(--text-muted);border-bottom-color:transparent}
 #rejected:not(:target){display:none}
 #rejected:target~#results{display:none}
-.table{background:var(--tile);box-shadow:0 0 0 1px var(--ring);overflow-x:auto}
-table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}
-th,td{padding:11px 16px;text-align:left;white-space:nowrap}
-thead th{font:600 11px var(--mono);letter-spacing:.04em;text-transform:uppercase;color:var(--muted);
-box-shadow:inset 0 -1px 0 var(--line)}
-tbody tr+tr td{box-shadow:inset 0 1px 0 var(--line)}
-tbody tr:hover{background:var(--tile-hi)}
-.num{text-align:right}
-.wrap{white-space:normal}
-.mono{font:12.5px var(--mono)}
-.muted{color:var(--muted)}
-[data-tone=good]{--tone:var(--good)}[data-tone=warn]{--tone:var(--warn)}[data-tone=bad]{--tone:var(--bad)}
-.rate{color:var(--tone);font:12.5px var(--mono)}
-.bar{display:inline-block;width:72px;height:4px;background:var(--line);vertical-align:middle;margin-left:10px}
-.bar>i{display:block;height:100%;background:var(--tone)}
-.up{color:var(--good)}.down{color:var(--bad)}
-.badge-err{display:inline-block;min-width:20px;padding:0 6px;text-align:center;font:11.5px var(--mono);color:#fecaca;
-background:#5f1717;text-decoration:none}
-.empty{padding:16px;color:var(--muted)}
-.filter{height:38px;width:min(22rem,100%);margin-top:20px;padding:0 12px;border:0;background:var(--well);color:var(--text);
-font:inherit;box-shadow:0 0 0 1px var(--ring)}
-.filter:focus{outline:none;box-shadow:0 0 0 1px var(--accent)}
+.table-wrap{overflow-x:auto}
+.feature-table{font-variant-numeric:tabular-nums}
+.feature-table thead th{cursor:default}
+.feature-table thead th:hover{color:var(--text-muted);background:var(--bg-surface)}
+.feature-table tbody tr{background:var(--bg-surface);border-bottom:1px solid var(--border-lite)}
+.feature-table tbody tr:last-child{border-bottom:0}
+.feature-table tbody tr:hover{background:var(--bg-raised)}
+.feature-table td{padding:10px 14px;white-space:nowrap}
+.feature-table .num{text-align:right}
+.feature-table .wrap{white-space:normal}
+.mono{font-family:"JetBrains Mono","Fira Code",ui-monospace,monospace;font-size:.88em}
+.muted{color:var(--text-muted)}
+[data-tone=good]{--tone:var(--green)}[data-tone=warn]{--tone:var(--orange)}[data-tone=bad]{--tone:var(--red)}
+.rate{color:var(--tone);font-weight:600}
+.bar{display:inline-block;width:72px;height:4px;border-radius:2px;background:var(--border);vertical-align:middle;margin-left:10px}
+.bar>i{display:block;height:100%;border-radius:2px;background:var(--tone)}
+.up{color:var(--green)}.down{color:var(--red)}
+a.badge{text-decoration:none}
+.empty{padding:16px;color:var(--text-muted);background:var(--bg-surface)}
+.search-input{margin-top:20px;width:min(22rem,100%)}
 ul.reasons{list-style:none}
-@media (max-width:640px){main{padding:20px 16px 48px}th,td{padding:10px 12px}}
+@media (max-width:640px){body{padding:20px 12px}.feature-table td{padding:8px 10px}}
 """
 
 _FILTER_JS = """
@@ -177,11 +173,12 @@ def _kind(lab: str) -> str:
 
 def _table(head: list[str], rows: list[str], empty: str, body_id: str = "") -> str:
     if not rows:
-        return f'<div class="table"><p class="empty">{empty}</p></div>'
+        return f'<div class="table-wrap"><p class="empty">{empty}</p></div>'
     cols = "".join(f'<th class="num">{h[1:]}</th>' if h.startswith(">") else f"<th>{h}</th>" for h in head)
     tbody = f' id="{body_id}"' if body_id else ""
     return (
-        f'<div class="table"><table><thead><tr>{cols}</tr></thead><tbody{tbody}>{"".join(rows)}</tbody></table></div>'
+        f'<div class="table-wrap"><table class="feature-table"><thead><tr>{cols}</tr></thead>'
+        f'<tbody{tbody}>{"".join(rows)}</tbody></table></div>'
     )
 
 
@@ -200,11 +197,13 @@ def _rejected_table(errors: list[dict[str, Any]], with_package: bool = False) ->
 
 
 def _page(title: str, body: str, script: str = "") -> str:
+    """A full page: the report's style.css, then this module's own rules, inlined so it stays self-contained."""
     js = f"<script>{script}</script>" if script else ""
+    css = _STYLE_CSS.read_text(encoding="utf-8") + PAGE_CSS
     return (
         '<!DOCTYPE html><html lang="en"><head><meta charset="utf-8">'
         '<meta name="viewport" content="width=device-width,initial-scale=1">'
-        f"<title>{_esc(title)} \u00b7 OCUDU Test Reports</title><style>{_CSS}</style></head>"
+        f"<title>{_esc(title)} \u00b7 OCUDU Test Reports</title><style>{css}</style></head>"
         f"<body><main>{body}</main>{js}</body></html>"
     )
 
@@ -254,7 +253,7 @@ def _labs_index(labs: list[str], names: dict[str, str], runs: dict, rejected: di
         for lab in ids:
             latest = runs[lab][0] if runs.get(lab) else None
             n = len(rejected.get(lab, []))
-            badge = f'<a class="badge-err" href="{lab}#rejected">{n}</a>' if n else '<span class="muted">0</span>'
+            badge = f'<a class="badge failed" href="{lab}#rejected">{n}</a>' if n else '<span class="muted">0</span>'
             if latest:
                 commit, info = latest
                 cells = (
@@ -335,7 +334,7 @@ def _releases_index(releases: list[dict[str, Any]]) -> str:
         _crumbs('<a href="../">Home</a>', "Releases")
         + f'<h1>Releases</h1><p class="lead">{len(releases)} pinned release{"s" if len(releases) != 1 else ""}, '
         + "newest first.</p>"
-        + '<input class="filter" id="release-filter" type="search" placeholder="Filter releases" '
+        + '<input class="search-input" id="release-filter" type="search" placeholder="Filter releases" '
         + 'aria-label="Filter releases" autocomplete="off"><h2>All releases</h2>'
         + _table(
             ["Release", "Date", "OCUDU CI", ">Third-party labs", "Lowest third-party"],
@@ -347,14 +346,33 @@ def _releases_index(releases: list[dict[str, Any]]) -> str:
     return _page("Releases", body, _FILTER_JS if rows else "")
 
 
-def _newest_release_per_slug(commits: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """One commit per release slug, the most recently uploaded, newest first."""
+def _natural_key(text: str) -> list:
+    """Sort "26.9" before "26.10"."""
+    return [int(part) if part.isdigit() else part.lower() for part in _NATURAL_RE.split(text)]
+
+
+def ordered_releases(commits: list[dict[str, Any]], release_order: list[str] | None = None) -> list[dict[str, Any]]:
+    """One commit per release slug (the latest upload of it), newest release first.
+
+    Newest is decided by `release_order` (the release names of releases.yaml, oldest first), not by
+    upload time, so re-uploading results for an old release doesn't move it to the top. Releases
+    that aren't in `release_order` come after, newest name first.
+    """
     by_slug: dict[str, dict[str, Any]] = {}
     for commit in commits:
         slug = release_slug(commit.get("release") or "")
         if slug and str(commit.get("uploaded_at", "")) >= str(by_slug.get(slug, {}).get("uploaded_at", "")):
             by_slug[slug] = commit
-    return sorted(by_slug.values(), key=lambda c: str(c.get("uploaded_at", "")), reverse=True)
+    rank = {name: i for i, name in enumerate(release_order or [])}
+    known = sorted(
+        (c for c in by_slug.values() if c["release"] in rank), key=lambda c: rank[c["release"]], reverse=True
+    )
+    other = sorted(
+        (c for c in by_slug.values() if c["release"] not in rank),
+        key=lambda c: _natural_key(str(c["release"])),
+        reverse=True,
+    )
+    return known + other
 
 
 def _runs_by_lab(commits: list[dict[str, Any]]) -> dict[str, list[tuple[dict, dict]]]:
@@ -388,13 +406,17 @@ def build_site(
     errors_doc: dict[str, Any] | None,
     lab_names: dict[str, str],
     out_dir: Path,
+    release_order: list[str] | None = None,
 ) -> None:
-    """Write labs/ and releases/ under `out_dir`. Raises ValueError on a bad count, before writing anything."""
+    """Write labs/ and releases/ under `out_dir`. Raises ValueError on a bad count, before writing anything.
+
+    `release_order` is the release names of releases.yaml, oldest first; see ordered_releases.
+    """
     commits = commits_doc.get("commits", [])
     runs = _runs_by_lab(commits)
     rejected, unattributed = _rejected_by_lab((errors_doc or {}).get("errors", []), set(lab_names) | set(runs))
     labs = sorted(set(runs) | set(rejected))
-    releases = _newest_release_per_slug(commits)
+    releases = ordered_releases(commits, release_order)
 
     pages = {
         f"labs/{lab}.html": _lab_page(lab, lab_names.get(lab, lab), runs.get(lab, []), rejected.get(lab, []))
@@ -408,6 +430,14 @@ def build_site(
         path = out_dir / rel
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(page, encoding="utf-8")
+
+
+def load_release_order(path: Path) -> list[str]:
+    """The release names of releases.yaml, in file order (oldest first)."""
+    with open(path, encoding="utf-8") as f:
+        data = yaml.safe_load(f) or {}
+    releases = data.get("releases", []) if isinstance(data, dict) else []
+    return [str(r["name"]) for r in releases if isinstance(r, dict) and r.get("name")]
 
 
 def load_lab_names(path: Path) -> dict[str, str]:
@@ -434,12 +464,15 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--commits", type=Path, required=True, help="commits.json from xunit_report.py --ingested")
     parser.add_argument("--errors", type=Path, default=None, help="ingest_errors.json from ingest_results.py")
     parser.add_argument("--labs", type=Path, default=_REPO_ROOT / "labs" / "labs.yaml", help="Labs registry")
+    parser.add_argument(
+        "--releases", type=Path, default=_REPO_ROOT / "releases.yaml", help="Pinned releases, oldest first"
+    )
     parser.add_argument("-o", "--output", type=Path, required=True, help="Site root to write labs/ and releases/ into")
     args = parser.parse_args(argv)
     try:
         commits_doc = _load_json(args.commits)
         errors_doc = _load_json(args.errors) if args.errors else None
-        build_site(commits_doc, errors_doc, load_lab_names(args.labs), args.output)
+        build_site(commits_doc, errors_doc, load_lab_names(args.labs), args.output, load_release_order(args.releases))
     except (OSError, ValueError, yaml.YAMLError) as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 2

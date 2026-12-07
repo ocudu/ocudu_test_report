@@ -295,3 +295,87 @@ class TestCli:
         assert code == 2
         assert "ERROR" in capsys.readouterr().err
         assert not (out / "labs").exists()
+
+
+class TestReleaseOrder:
+    """Review of !101: releases are listed in releases.yaml order, newest first, not by upload time."""
+
+    ORDER = ["26.04 (v1.0)", "26.10 (v2.1)"]  # releases.yaml lists them oldest first
+
+    def _index(self, tmp_path, commits):
+        rs.build_site({"commits": commits}, None, LABS, tmp_path, release_order=self.ORDER)
+        return _read(tmp_path, "releases/index.html")
+
+    def test_a_late_reupload_of_an_old_release_does_not_jump_ahead(self, tmp_path):
+        commits = [
+            {
+                **_commit("aaaaaaaaaaaa", {"ocudu-ci": _lab()}, "26.04 (v1.0)"),
+                "uploaded_at": "2026-12-01T00:00:00+00:00",
+            },
+            {
+                **_commit("bbbbbbbbbbbb", {"ocudu-ci": _lab()}, "26.10 (v2.1)"),
+                "uploaded_at": "2026-10-20T00:00:00+00:00",
+            },
+        ]
+
+        page = self._index(tmp_path, commits)
+
+        assert page.index("26.10 (v2.1)") < page.index("26.04 (v1.0)")
+
+    def test_releases_not_in_releases_yaml_come_after_by_name_newest_first(self, tmp_path):
+        commits = [
+            _commit("aaaaaaaaaaaa", {"valor": _lab()}, "26.04 (v1.0)"),
+            _commit("bbbbbbbbbbbb", {"valor": _lab()}, "26.11"),
+            _commit("cccccccccccc", {"valor": _lab()}, "27.01"),
+        ]
+
+        page = self._index(tmp_path, commits)
+
+        assert page.index("26.04 (v1.0)") < page.index(">27.01<") < page.index(">26.11<")
+
+    def test_the_cli_reads_the_order_from_releases_yaml(self, tmp_path):
+        import json
+
+        releases = tmp_path / "releases.yaml"
+        releases.write_text(
+            "releases:\n"
+            '  - name: "26.04 (v1.0)"\n    tag: a\n    ocudu_commit: ' + "a" * 40 + "\n"
+            '  - name: "26.10 (v2.1)"\n    tag: b\n    ocudu_commit: ' + "b" * 40 + "\n",
+            encoding="utf-8",
+        )
+        commits = tmp_path / "commits.json"
+        late_old = {
+            **_commit("aaaaaaaaaaaa", {"valor": _lab()}, "26.04 (v1.0)"),
+            "uploaded_at": "2026-12-01T00:00:00+00:00",
+        }
+        new = {**_commit("bbbbbbbbbbbb", {"valor": _lab()}, "26.10 (v2.1)"), "uploaded_at": "2026-10-01T00:00:00+00:00"}
+        commits.write_text(json.dumps({"commits": [late_old, new]}), encoding="utf-8")
+        out = tmp_path / "public"
+
+        code = rs.main(["--commits", str(commits), "--releases", str(releases), "-o", str(out)])
+
+        page = _read(out, "releases/index.html")
+        assert code == 0
+        assert page.index("26.10 (v2.1)") < page.index("26.04 (v1.0)")
+
+
+class TestSharedStylesheet:
+    """Review of !101: the pages use the report's style.css and keep only their own rules."""
+
+    def test_every_page_inlines_style_css(self, tmp_path):
+        style = (Path(rs.__file__).parent / "style.css").read_text(encoding="utf-8")
+        _site(tmp_path, [_commit("aaaaaaaaaaaa", {"valor": _lab()}, "26.10")])
+
+        for rel in ("labs/index.html", "labs/valor.html", "releases/index.html", "releases/26.10.html"):
+            assert style in _read(tmp_path, rel), rel
+
+    def test_page_rules_use_the_style_css_variables_not_their_own_palette(self):
+        assert "--bg:" not in rs.PAGE_CSS
+        assert "#0b1120" not in rs.PAGE_CSS
+        for var in ("var(--border)", "var(--text-muted)", "var(--accent)"):
+            assert var in rs.PAGE_CSS
+
+    def test_tables_use_the_report_table_classes(self, tmp_path):
+        page = _read(_site(tmp_path, [_commit("aaaaaaaaaaaa", {"valor": _lab()})]), "labs/valor.html")
+
+        assert '<div class="table-wrap">' in page and '<table class="feature-table">' in page
