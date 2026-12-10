@@ -10,6 +10,8 @@ import re
 import sys
 from pathlib import Path
 
+import pytest
+
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
 
 import xunit_report as xr  # noqa: E402
@@ -213,3 +215,93 @@ class TestPageScripts:
         ):
             assert "const LabFilter" in page
             assert page.index("const LabFilter") < page.index(own_script)
+
+
+class TestHiddenElements:
+    """Review of !106: `el.hidden = true` is ignored by any element the stylesheet gives a `display`."""
+
+    def test_style_css_makes_hidden_win_over_every_display_rule(self):
+        css = (Path(xr.__file__).parent / "style.css").read_text(encoding="utf-8")
+
+        assert re.search(r"\[hidden\]\s*\{\s*display:\s*none\s*!important\s*;?\s*\}", css)
+
+    def test_the_elements_the_filters_hide_do_set_a_display(self):
+        """The reason the rule is needed: these would stay visible with `hidden` alone."""
+        css = (Path(xr.__file__).parent / "style.css").read_text(encoding="utf-8")
+
+        for selector in (".tc-row", ".lab-status"):
+            blocks = re.findall(rf"^{re.escape(selector)}\s*\{{([^}}]*)\}}", css, re.M)
+            assert any("display" in block for block in blocks), selector
+
+
+class TestChipMatchesFilter:
+    """Review of !106: a lab's chip must say what the feature shows once you filter to that lab."""
+
+    @staticmethod
+    def _cases(failed: int, passed: int, skipped: int) -> str:
+        return (
+            "".join(_feature_case(f"f{i}", FAIL) for i in range(failed))
+            + "".join(_feature_case(f"p{i}") for i in range(passed))
+            + "".join(_feature_case(f"s{i}", SKIP) for i in range(skipped))
+        )
+
+    @pytest.mark.parametrize(
+        "failed, passed, skipped",
+        [(1, 3, 0), (3, 1, 0), (2, 2, 0), (1, 0, 1), (0, 4, 0), (0, 0, 2), (2, 0, 0)],
+    )
+    def test_the_chip_uses_the_same_rule_as_the_feature_status(self, tmp_path, failed, passed, skipped):
+        page = _feature_page(tmp_path, niwc=self._cases(failed, passed, skipped), valor=_feature_case("v"))
+
+        chip = re.search(r'<span class="lab-status (\w+)" data-lab="niwc"', _feature_row(page)).group(1)
+
+        assert chip == xr._feature_status(failed, passed, skipped)
+
+    def test_one_failure_among_many_passes_is_partial_not_failed(self, tmp_path):
+        """niwc with 1 failed and 3 passed: the chip says partial, as the feature does when filtered to niwc."""
+        page = _feature_page(tmp_path, niwc=self._cases(1, 3, 0), valor=_feature_case("v"))
+
+        assert 'class="lab-status partial" data-lab="niwc"' in _feature_row(page)
+
+    def test_every_chip_state_has_a_style(self):
+        css = (Path(xr.__file__).parent / "style.css").read_text(encoding="utf-8")
+
+        for state in ("passed", "partial", "failed", "skipped", "untested"):
+            assert f".lab-status.{state}" in css, state
+
+
+class TestAnchorsAgree:
+    """Review of !106: the id on the page and the `anchor` in results.json must come from the same lab."""
+
+    @staticmethod
+    def _ci_dir(tmp_path: Path, lab: str) -> list:
+        """A results folder in the CI layout (<suite>/<file>.xml) whose XML names `lab`."""
+        suite_dir = tmp_path / "E2E_Functional"
+        suite_dir.mkdir()
+        (suite_dir / "t.xml").write_text(_xml(lab, _case("a") + _case("b", FAIL)), encoding="utf-8")
+        return xr.parse_dir(tmp_path)
+
+    @pytest.mark.parametrize("lab", ["ocudu-ci", "valor"])
+    def test_every_anchor_in_results_json_is_an_id_on_both_pages(self, tmp_path, lab):
+        suites = self._ci_dir(tmp_path, lab)
+
+        anchors = {t["anchor"] for s in xr._build_results_json(suites)["suites"] for t in s["tests"]}
+        ids_all = set(re.findall(r'id="(tc-[0-9a-f]+)"', xr.render_all_html(suites)))
+        ids_report = set(re.findall(r'id="(tc-[0-9a-f]+)"', xr.render_html(suites, features=FEATURES)))
+
+        assert len(anchors) == 2
+        assert anchors <= ids_all
+        assert ids_report <= anchors or not ids_report  # the report page only shows tests of a feature
+
+    def test_the_suite_takes_the_lab_its_files_name(self, tmp_path):
+        (suite,) = self._ci_dir(tmp_path, "valor")
+
+        assert suite.lab == "valor"
+        assert {tc.lab for tc in suite.testcases} == {"valor"}
+
+    def test_results_json_names_the_same_lab_as_the_page(self, tmp_path):
+        suites = self._ci_dir(tmp_path, "valor")
+
+        (suite,) = xr._build_results_json(suites)["suites"]
+
+        assert suite["lab"] == "valor"
+        assert all(t["key"].startswith("valor/") for t in suite["tests"])

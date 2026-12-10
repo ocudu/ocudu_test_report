@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import itertools
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -21,7 +22,15 @@ import xunit_report as xr  # noqa: E402
 REPO = Path(__file__).resolve().parent.parent
 NODE = shutil.which("node")
 
-pytestmark = pytest.mark.skipif(NODE is None, reason="node is not installed")
+
+@pytest.fixture(autouse=True)
+def _need_node():
+    """Skip without Node on a developer machine, but fail in CI so these checks can't quietly stop running."""
+    if NODE is None:
+        message = "node is not installed"
+        if os.environ.get("CI"):
+            pytest.fail(f"{message}: add nodejs to the tox job's before_script in .gitlab-ci.yml")
+        pytest.skip(message)
 
 
 def test_node_tests_pass():

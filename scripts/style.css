@@ -34,6 +34,10 @@
   padding: 0;
 }
 
+/* The browser's own [hidden] rule loses to any display set below (.tc-row, .lab-status, ...), so the filters'
+   `el.hidden = true` would leave those elements on screen. */
+[hidden] { display: none !important; }
+
 body {
   font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
   background: var(--bg);
@@ -853,4 +857,6 @@ body {
 }
 .lab-status.passed  { background: #14532d; color: #bbf7d0; }
 .lab-status.failed  { background: #7f1d1d; color: #fecaca; }
+.lab-status.partial { background: #431407; color: #fed7aa; }
 .lab-status.skipped { background: #2d2008; color: #fbbf24; }
+.lab-status.untested { background: #1e293b; color: var(--text-dim); }

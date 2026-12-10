@@ -344,7 +344,7 @@ def _build_results_json(
             tests.append(
                 {
                     "key": f"{lab}/{s.name}/{name}",
-                    "anchor": _anchor_id(tc.classname, tc.name, lab),
+                    "anchor": _anchor_id(tc.classname, tc.name, _lab_of(tc)),  # the same lab the page's id uses
                     "status": tc.status.value,
                     "duration_s": round(tc.duration, 3),
                     "labels": tc.labels,
@@ -577,7 +577,9 @@ def _lab_status_chips(testcases: list[TestCase]) -> str:
     chips = []
     for lab in sorted(counts):
         n = counts[lab]
-        state = "failed" if n["failed"] else "passed" if n["passed"] else "skipped"
+        state = _feature_status(
+            n["failed"], n["passed"], n["skipped"]
+        )  # same rule as the feature row and lab_filter.js
         name = html.escape(lab)
         chips.append(
             f'<span class="lab-status {state}" data-lab="{html.escape(lab, quote=True)}"'
@@ -1135,6 +1137,7 @@ def parse_dir(root: Path) -> list:
             job_url_file = xml_path.with_name(xml_path.stem + "_url.txt")
             job_url = job_url_file.read_text(encoding="utf-8").strip() if job_url_file.exists() else url
             child = parse_xml(name, xml_path)
+            suite.lab = suite.lab or child.lab
             for tc in child.testcases:
                 tc.url = job_url
             suite.testcases.extend(child.testcases)

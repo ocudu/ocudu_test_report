@@ -135,7 +135,7 @@ tox:
   variables:
     PY_DIR: scripts
   before_script:
-    - apk add build-base
+    - apk add build-base nodejs
 
 validate-features-yaml:
   stage: static
