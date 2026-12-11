@@ -6,12 +6,11 @@
 # against every project of the ocudu group.
 #
 # Open issues (confidential issues are skipped):
-#   - No assignee and the author is a team member: assign the issue to its
-#     author.
 #   - The author is not a team member, no team member is assigned and no team
 #     member has commented: add the triage label.
 #   - Has the triage label and the author is a team member, or a team member
-#     is assigned or has commented: remove the triage label.
+#     is assigned or has commented: remove the triage label, unless the issue
+#     has the bug::ci label.
 # A team member is a member of the issue's project (directly or through the
 # group) with the Developer role or higher, and not a bot: the GitLab bot flag
 # is off and the username does not contain "_bot". Only comments written by
@@ -44,21 +43,6 @@
 resource_rules:
   issues:
     rules:
-      - name: Assign unassigned issues from team members to their author
-        conditions:
-          state: opened
-          ruby: |
-            !resource[:confidential] && resource[:assignees].blank? && (
-              api = "#{network.options.host_url}/api/#{network.options.api_version}"
-              author = resource[:author]
-              member = network.query_api_cached("#{api}/projects/#{resource[:project_id]}/members/all/#{author[:id]}").first
-              !member.nil? && !member[:id].nil? && member[:access_level].to_i >= 30 &&
-                !author[:username].to_s.include?("_bot") &&
-                !network.query_api_cached("#{api}/users/#{author[:id]}").first&.dig(:bot)
-            )
-        actions:
-          assignees:
-            - "#{resource[:author][:username]}"
       - name: Label issues from outside the team with no team member assigned or commenting for triage
         conditions:
           state: opened
@@ -85,6 +69,8 @@ resource_rules:
           state: opened
           labels:
             - triage
+          forbidden_labels:
+            - bug::ci
           ruby: |
             !resource[:confidential] && (
               api = "#{network.options.host_url}/api/#{network.options.api_version}"
