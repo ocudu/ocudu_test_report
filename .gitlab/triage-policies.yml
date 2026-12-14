@@ -7,7 +7,8 @@
 #
 # Open issues (confidential issues are skipped):
 #   - The author is not a team member, no team member is assigned and no team
-#     member has commented: add the triage label.
+#     member has commented: add the triage label, unless it was removed before
+#     (by anyone, the bot included), so it is never added twice.
 #   - Has the triage label and the author is a team member, or a team member
 #     is assigned or has commented: remove the triage label, unless the issue
 #     has the bug::ci label.
@@ -59,7 +60,9 @@ resource_rules:
               }
               noticed = team.(resource[:author]) || resource[:assignees].to_a.any?(&team) ||
                 network.query_api_cached("#{project}/issues/#{resource[:iid]}/notes?per_page=100").any? { |n| !n[:system] && team.(n[:author]) }
-              !noticed
+              !noticed &&
+                network.query_api_cached("#{project}/issues/#{resource[:iid]}/resource_label_events?per_page=100")
+                  .none? { |e| e[:action] == "remove" && e.dig(:label, :name) == "triage" }
             )
         actions:
           labels:
