@@ -336,11 +336,16 @@ generate-report:
       # in the manifest. This decouples "compare any two runs" from the
       # expensive full-report unpack and keeps the Pages artifact small.
       FULL_RUNS=5
+      # Pages has a hard 1 GB limit and every run adds ~8 MB of results.json,
+      # so only the newest KEEP_RUNS runs are published, plus every release
+      # run (one with a non-empty label) however old. The registry keeps all
+      # archives; older runs just drop out of the comparison picker data.
+      KEEP_RUNS=20
       RUNS_DIR="${CI_PROJECT_DIR}/${OUTPUT}/runs"
       mkdir -p "${RUNS_DIR}"
       if [ -f "${CI_PROJECT_DIR}/${OUTPUT}/runs.json" ]; then
-        ALL_IDS=$(python3 -c "import json,sys;[print(r.get('pipeline_id') or r.get('package_version','')) for r in json.load(open(sys.argv[1])).get('runs',[]) if r.get('pipeline_id') or r.get('package_version')]" "${CI_PROJECT_DIR}/${OUTPUT}/runs.json" 2>/dev/null)
-        echo "Extracting results.json for all archived runs (comparison data)..."
+        ALL_IDS=$(python3 -c "import json,sys;[print(r.get('pipeline_id') or r.get('package_version','')) for i,r in enumerate(json.load(open(sys.argv[1])).get('runs',[])) if (r.get('pipeline_id') or r.get('package_version')) and (i < int(sys.argv[2]) or r.get('label'))]" "${CI_PROJECT_DIR}/${OUTPUT}/runs.json" "${KEEP_RUNS}" 2>/dev/null)
+        echo "Extracting results.json for the newest ${KEEP_RUNS} runs and all release runs (comparison data)..."
         IDX=0
         for pid in $ALL_IDS; do
           IDX=$((IDX+1))
@@ -378,6 +383,8 @@ generate-report:
         FULL=$(find "${RUNS_DIR}" -name report.html 2>/dev/null | wc -l)
         CMP=$(find "${RUNS_DIR}" -name results.json 2>/dev/null | wc -l)
         echo "Extracted ${FULL} full reports and ${CMP} runs of comparison data."
+        # Tell the History tab which runs are really on this page (Pages copy only).
+        python3 -c "import json,os,sys;p,d=sys.argv[1:3];j=json.load(open(p));[r.update(has_results=os.path.isfile(f'{d}/{x}/results.json'),has_report=os.path.isfile(f'{d}/{x}/report.html')) for r in j.get('runs',[]) for x in [str(r.get('pipeline_id') or r.get('package_version',''))]];json.dump(j,open(p,'w'))" "${CI_PROJECT_DIR}/${OUTPUT}/runs.json" "${RUNS_DIR}" || echo "WARNING: Could not mark available runs in runs.json." >&2
       else
         echo "WARNING: runs.json not found. Skipping run extraction." >&2
       fi
