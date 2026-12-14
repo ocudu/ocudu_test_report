@@ -426,7 +426,7 @@ triage:
   image: ruby:3.3-slim
   variables:
     GIT_DEPTH: 1
-    TRIAGE_DRY_RUN: "true"
+    TRIAGE_DRY_RUN: "true"  # Only the daily schedule applies changes.
   before_script:
     - gem install gitlab-triage --no-document
   script:
@@ -438,9 +438,15 @@ triage:
         --policies-file .gitlab/triage-policies.yml
         $([ "$TRIAGE_DRY_RUN" = "false" ] || echo --dry-run)
   rules:
+    # Daily run: applies the changes.
     - if: $CI_PIPELINE_SCHEDULE_DESCRIPTION =~ /^ci status/ && $GITLAB_TOKEN
+      variables:
+        TRIAGE_DRY_RUN: "false"
+    # MRs that change the rules: dry run, only lists what would be done.
     - if: $ON_MR
-    - if: $ON_WEB
+      changes:
+        paths:
+          - .gitlab/triage-policies.yml
 
 pages:
   extends: generate-report
