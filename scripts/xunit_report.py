@@ -20,6 +20,7 @@ import json
 import re
 import sys
 import xml.etree.ElementTree as ET
+from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from enum import Enum
@@ -92,15 +93,22 @@ def _safe_filename(suite: str, classname: str, name: str, suffix: str = ".txt") 
     return f"{slug}_{short_hash}{suffix}"
 
 
-def _anchor_id(classname: str, name: str) -> str:
+def _anchor_id(classname: str, name: str, lab: str = "") -> str:
     """Generate a stable HTML anchor id for a test case.
 
     Keyed on the composite ``classname.name`` (the same key the comparison
     engine uses), so a comparison surface can deep-link to a test case with
     ``report.html#tc-<id>`` by computing this from the key alone. Prefixed with
     ``tc-`` to guarantee a valid id token and avoid clashing with other anchors.
+
+    A commit page can show the same test from several labs, so any lab other
+    than the default (``DEFAULT_LAB``, or none) is part of the key; otherwise two
+    rows would share an id. The default lab's anchors are unchanged, so links
+    made before labs existed keep working.
     """
     key = f"{classname}.{name}" if classname else name
+    if lab and lab != DEFAULT_LAB:
+        key = f"{lab}/{key}"
     return "tc-" + hashlib.sha256(key.encode()).hexdigest()[:12]
 
 
@@ -219,6 +227,7 @@ class TestCase:
     timestamp: str = ""
     properties: dict[str, str] = field(default_factory=dict)
     suite_name: str = ""
+    lab: str = ""  # lab that produced this result (copied from its suite); empty for legacy files
 
 
 @dataclass
@@ -335,7 +344,7 @@ def _build_results_json(
             tests.append(
                 {
                     "key": f"{lab}/{s.name}/{name}",
-                    "anchor": _anchor_id(tc.classname, tc.name),
+                    "anchor": _anchor_id(tc.classname, tc.name, _lab_of(tc)),  # the same lab the page's id uses
                     "status": tc.status.value,
                     "duration_s": round(tc.duration, 3),
                     "labels": tc.labels,
@@ -422,6 +431,7 @@ def parse_xml(name: str, path: Path) -> Suite:
     for elem in elems:
         tc = _parse_testcase(elem)
         tc.suite_name = name
+        tc.lab = suite.lab
         suite.testcases.append(tc)
     suite.testcases.sort(key=lambda tc: f"{tc.classname}.{tc.name}")
     return suite
@@ -536,15 +546,63 @@ def _render_external_log(
     return result
 
 
+def _lab_of(item: Union[Suite, TestCase]) -> str:
+    """The lab a suite or test came from; results from before labs existed count as the default lab."""
+    return item.lab or DEFAULT_LAB
+
+
+def _lab_dropdown(labs: list[str]) -> str:
+    """The Lab filter, or nothing when there is only one lab to choose from."""
+    if len(labs) < 2:
+        return ""
+    return (
+        '<div class="ms-wrap" id="ms-lab">'
+        '<button type="button" class="ms-btn">Lab: <span class="ms-label">All</span></button>'
+        f'<div class="ms-panel" hidden>{_MS_ACTIONS}'
+        + "".join(
+            f'<label class="ms-item"><input type="checkbox" value="{html.escape(lab, quote=True)}" checked>'
+            f"<span>{html.escape(lab)}</span></label>"
+            for lab in labs
+        )
+        + "</div></div>"
+    )
+
+
+def _lab_status_chips(testcases: list[TestCase]) -> str:
+    """One small status chip per lab that ran any of these tests, so a failing lab isn't hidden by a passing one."""
+    counts: dict[str, Counter[str]] = defaultdict(Counter)
+    for tc in testcases:
+        outcome = "passed" if tc.status == Status.PASSED else "skipped" if tc.status == Status.SKIPPED else "failed"
+        counts[_lab_of(tc)][outcome] += 1
+    chips = []
+    for lab in sorted(counts):
+        n = counts[lab]
+        state = _feature_status(
+            n["failed"], n["passed"], n["skipped"]
+        )  # same rule as the feature row and lab_filter.js
+        name = html.escape(lab)
+        chips.append(
+            f'<span class="lab-status {state}" data-lab="{html.escape(lab, quote=True)}"'
+            f' title="{name}: {n["passed"]} passed, {n["failed"]} failed, {n["skipped"]} skipped">'
+            f"{_STATUS_ICONS[state]} {name}</span>"
+        )
+    return "".join(chips)
+
+
 # pylint: disable=too-many-locals
-def _render_testcase(tc: TestCase, idx: int, log_mode: str = "inline", log_dir: Path | None = None) -> str:
+def _render_testcase(
+    tc: TestCase, idx: int, log_mode: str = "inline", log_dir: Path | None = None, show_lab: bool = False
+) -> str:
     parity = "even" if idx % 2 == 0 else "odd"
     display_status = Status.FAILED if tc.status == Status.ERROR else tc.status
-    anchor = _anchor_id(tc.classname, tc.name)
+    anchor = _anchor_id(tc.classname, tc.name, tc.lab)
+    lab = html.escape(_lab_of(tc), quote=True)
+    lab_chip = f'<span class="lab-chip">{html.escape(_lab_of(tc))}</span>' if show_lab else ""
 
     classname_html = f' <span class="tc-classname">— {html.escape(tc.classname)}</span>' if tc.classname else ""
     header = (
         f"{_status_badge(display_status)}"
+        f"{lab_chip}"
         f'<span class="tc-name"><b>{html.escape(tc.name)}</b>{classname_html}</span>'
         f"{_gitlab_link(tc.url, 'GitLab pipeline')}"
         f'<span class="tc-duration">{_fmt_duration(tc.duration)}</span>'
@@ -610,13 +668,16 @@ def _render_testcase(tc: TestCase, idx: int, log_mode: str = "inline", log_dir: 
 
     if detail_body:
         return (
-            f'<details id="{anchor}" class="tc-detail {parity}" data-status="{display_status.value}">'
+            f'<details id="{anchor}" class="tc-detail {parity}" data-status="{display_status.value}" data-lab="{lab}">'
             f'<summary class="tc-row {parity}">{header}</summary>'
             f'<div class="tc-detail-body">{detail_body}</div>'
             f"</details>"
         )
 
-    return f'<div id="{anchor}" class="tc-row {parity}" data-status="{display_status.value}">{header}</div>'
+    return (
+        f'<div id="{anchor}" class="tc-row {parity}" data-status="{display_status.value}" data-lab="{lab}">'
+        f"{header}</div>"
+    )
 
 
 @dataclass
@@ -788,7 +849,7 @@ def _report_header(title: str, link: str, duration: float, stats_html: str) -> s
 def _html_doc(title: str, favicon: str, preamble: str, body: str, js_name: str) -> str:
     favicon_tag = f"<link rel='icon' href='{html.escape(favicon)}'>" if favicon else ""
     css = _read_asset("style.css")
-    js = _read_asset(js_name)
+    js = _read_asset("lab_filter.js") + "\n" + _read_asset(js_name)
     return f"""<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -816,15 +877,17 @@ def render_html(
     defaults: Optional[FilterDefaults] = None,
     log_mode: str = "inline",
     log_dir: Path | None = None,
+    title: str = "Results",
 ) -> str:
-    """Render the full HTML report from a list of Suite objects."""
+    """Render the full HTML report from a list of Suite objects. `title` is inserted as-is (escape it first)."""
     # pylint: disable=too-many-locals
     duration_total = sum(s.duration for s in suites)
     default_statuses = frozenset(defaults.statuses) if defaults and defaults.statuses else None
     default_scopes = frozenset(defaults.scopes) if defaults and defaults.scopes else None
     default_types = frozenset(defaults.types) if defaults and defaults.types else None
     default_releases = frozenset(defaults.releases) if defaults and defaults.releases else None
-
+    labs = sorted({_lab_of(s) for s in suites})
+    many_labs = len(labs) > 1
     if features:
         grouped = _group_by_features(suites, features)
 
@@ -866,7 +929,8 @@ def render_html(
             badge = _status_badge(fstatus)
             all_tcs.sort(key=lambda tc: (_TC_STATUS_SORT.get(tc.status, 99), tc.classname, tc.name))
             expanded = "".join(
-                _render_testcase(tc, j, log_mode=log_mode, log_dir=log_dir) for j, tc in enumerate(all_tcs)
+                _render_testcase(tc, j, log_mode=log_mode, log_dir=log_dir, show_lab=many_labs)
+                for j, tc in enumerate(all_tcs)
             )
 
             expand_id = f"exp{i}"
@@ -896,7 +960,7 @@ def render_html(
                 f' data-passed="{npassed}"'
                 f' data-skipped="{nskipped}">'
                 f'<td class="col-fid">{html.escape(fid)}</td>'
-                f"<td>{badge}</td>"
+                f"<td>{badge}{_lab_status_chips(all_tcs) if many_labs else ''}</td>"
                 f'<td class="col-desc">{html.escape(fg.description)}</td>'
                 f'<td class="col-release">{html.escape(feat_release)}</td>'
                 f'<td class="col-num{failed_cls}">{nfailed}</td>'
@@ -932,6 +996,7 @@ def render_html(
             f'<button type="button" class="ms-btn">Release: <span class="ms-label">All</span></button>'
             f'<div class="ms-panel" hidden>{release_checkboxes}</div>'
             f"</div>"
+            f"{_lab_dropdown(labs)}"
             f"</div>"
             f'<div class="table-wrap">'
             f'<table class="feature-table" id="feature-table">'
@@ -952,8 +1017,8 @@ def render_html(
         body = "<p>No features defined.</p>"
 
     stats_html = _stat_group_html("Feature IDs", "fid-") + _stat_group_html("Tests", "tc-")
-    header = _report_header("Results", link, duration_total, stats_html)
-    return _html_doc("Results", favicon, header, body, "report.js")
+    header = _report_header(title, link, duration_total, stats_html)
+    return _html_doc(title, favicon, header, body, "report.js")
 
 
 def render_all_html(
@@ -988,6 +1053,7 @@ def render_all_html(
         f'<button type="button" class="ms-btn">Suite: <span class="ms-label">All</span></button>'
         f'<div class="ms-panel" hidden>{suite_checkboxes}</div>'
         f"</div>"
+        f"{_lab_dropdown(sorted({_lab_of(s) for s in suites}))}"
         f"</div>"
     )
 
@@ -1008,7 +1074,8 @@ def render_all_html(
         skipped_cls = " num-skipped" if nskipped else ""
 
         rows_parts.append(
-            f'<tr class="suite-row" data-suite="{html.escape(suite.name, quote=True)}" data-expand="{expand_id}">'
+            f'<tr class="suite-row" data-suite="{html.escape(suite.name, quote=True)}"'
+            f' data-lab="{html.escape(_lab_of(suite), quote=True)}" data-expand="{expand_id}">'
             f'<td class="suite-name-cell">{badge}'
             f'<span class="suite-name-text">{html.escape(suite.name)}</span>'
             f"{_gitlab_link(suite.url)}</td>"
@@ -1070,6 +1137,7 @@ def parse_dir(root: Path) -> list:
             job_url_file = xml_path.with_name(xml_path.stem + "_url.txt")
             job_url = job_url_file.read_text(encoding="utf-8").strip() if job_url_file.exists() else url
             child = parse_xml(name, xml_path)
+            suite.lab = suite.lab or child.lab
             for tc in child.testcases:
                 tc.url = job_url
             suite.testcases.extend(child.testcases)
@@ -1107,6 +1175,158 @@ def parse_third_party_dir(root: Path) -> list:
     return suites
 
 
+def _parse_xml_suites(path: Path) -> list[Suite]:
+    """One Suite per <testsuite> element of a results file, each with its own name, lab and commits.
+
+    A results file may hold several testsuites (e.g. TIFG and WG11 from one lab run), and the
+    same test id can mean different things in each, so they must not be merged the way
+    ``parse_xml`` merges a CI job's testsuites.
+    """
+    root = ET.parse(path).getroot()
+    if root.tag == "testsuites":
+        elems = root.findall("testsuite")
+    elif root.tag == "testsuite":
+        elems = [root]
+    else:
+        elems = []
+    if not elems:
+        suite = Suite(name=path.stem)
+        suite.testcases = [_parse_testcase(e) for e in root.findall(".//testcase")]
+        return [suite]
+    suites = []
+    for elem in elems:
+        suite = Suite(name=elem.get("name", "") or path.stem, kind=elem.get("name", ""))
+        suite.ocudu_commit, suite.test_commit = _parse_suite_commits(elem)
+        suite.lab = _parse_suite_property(elem, "lab")
+        suite.testcases = [_parse_testcase(e) for e in elem.findall("testcase")]
+        suites.append(suite)
+    return suites
+
+
+def parse_ingested_dir(root: Path) -> dict[str, list[Suite]]:
+    """Read ingest output (<sha12>/<lab>/*.xml) into {sha12: suites}.
+
+    Every <testsuite> becomes a suite called "<lab> / <name>", so the same name from two
+    labs stays two suites, and testsuites of one lab that share a name across files are merged.
+    """
+    commits: dict[str, list[Suite]] = {}
+    for commit_dir in sorted(p for p in root.iterdir() if p.is_dir()):
+        suites: dict[str, Suite] = {}
+        for lab_dir in sorted(p for p in commit_dir.iterdir() if p.is_dir()):
+            for xml_path in sorted(lab_dir.glob("*.xml")):
+                for child in _parse_xml_suites(xml_path):
+                    child.lab = child.lab or lab_dir.name
+                    name = f"{child.lab} / {child.kind or xml_path.stem}"
+                    suite = suites.setdefault(name, Suite(name, kind=child.kind, lab=child.lab))
+                    suite.ocudu_commit = suite.ocudu_commit or child.ocudu_commit
+                    suite.test_commit = suite.test_commit or child.test_commit
+                    suite.testcases.extend(child.testcases)
+        for suite in suites.values():
+            suite.testcases = _dedupe_testcases(suite.testcases)
+            suite.testcases.sort(key=lambda tc: f"{tc.classname}.{tc.name}")
+            for tc in suite.testcases:
+                tc.suite_name = suite.name
+                tc.lab = suite.lab
+        if suites:
+            commits[commit_dir.name] = list(suites.values())
+    _label_suites_by_plan([s for suites_ in commits.values() for s in suites_])
+    return commits
+
+
+def _commit_summary(sha12: str, suites: list[Suite], snapshot: Optional[dict] = None) -> dict:
+    """Totals per lab for one commit, plus its release and upload time from snapshots.json."""
+    snapshot = snapshot or {}
+    labs: dict[str, dict] = {}
+    for suite in suites:
+        lab = labs.setdefault(
+            suite.lab or DEFAULT_LAB,
+            {"tests": 0, "passed": 0, "failed": 0, "skipped": 0, "uploaded_at": ""},
+        )
+        lab["tests"] += suite.total
+        lab["passed"] += suite.passed
+        lab["failed"] += suite.failed
+        lab["skipped"] += suite.skipped
+    for name, lab_info in snapshot.get("labs", {}).items():
+        if name in labs:
+            labs[name]["uploaded_at"] = lab_info.get("uploaded_at", "")
+    return {
+        "sha12": sha12,
+        "ocudu_commit": snapshot.get("ocudu_commit") or next((s.ocudu_commit for s in suites if s.ocudu_commit), ""),
+        "release": snapshot.get("release"),
+        "uploaded_at": snapshot.get("uploaded_at", ""),
+        "labs": labs,
+    }
+
+
+OCUDU_COMMIT_URL = "https://gitlab.com/ocudu/ocudu/-/commit/"
+_FULL_SHA_RE = re.compile(r"[0-9a-f]{40}")
+
+
+def _commit_page_heading(summary: dict) -> tuple[str, str]:
+    """The (HTML-escaped title, commit link) of a commit page, so it says which commit and labs it shows.
+
+    The link is only set for a full 40-hex commit id, so a bad value never ends up in an href.
+    """
+    parts = [summary["release"]] if summary.get("release") else []
+    parts += [summary["sha12"], ", ".join(sorted(summary["labs"]))]
+    commit = str(summary.get("ocudu_commit") or "")
+    link = OCUDU_COMMIT_URL + commit if _FULL_SHA_RE.fullmatch(commit) else ""
+    return html.escape(" \u00b7 ".join(p for p in parts if p)), link
+
+
+def write_commit_pages(
+    ingested: Path,
+    out_dir: Path,
+    features: dict[str, FeatureDef],
+    *,
+    favicon: str = "",
+    log_mode: str = "inline",
+) -> int:
+    """Write commits/<sha12>/{report,all}.html and results.json, plus commits.json, for ingested results.
+
+    Returns the number of commits written.
+    """
+    snapshots_file = ingested / "snapshots.json"
+    snapshots = {}
+    if snapshots_file.exists():
+        data = json.loads(snapshots_file.read_text(encoding="utf-8"))
+        snapshots = {s["ocudu_commit"][:12]: s for s in data.get("snapshots", [])}
+
+    summaries = []
+    for sha12, suites in parse_ingested_dir(ingested).items():
+        page_dir = out_dir / "commits" / sha12
+        log_dir: Path | None = None
+        if log_mode == "external":
+            log_dir = page_dir / "logs"
+            log_dir.mkdir(parents=True, exist_ok=True)
+        page_dir.mkdir(parents=True, exist_ok=True)
+        summary = _commit_summary(sha12, suites, snapshots.get(sha12))
+        title, link = _commit_page_heading(summary)
+        report = render_html(
+            suites, features=features, favicon=favicon, link=link, log_mode=log_mode, log_dir=log_dir, title=title
+        )
+        (page_dir / "report.html").write_text(report, encoding="utf-8")
+        all_tests = render_all_html(suites, favicon=favicon, link=link, title=title, log_mode=log_mode, log_dir=log_dir)
+        (page_dir / "all.html").write_text(all_tests, encoding="utf-8")
+        results = _build_results_json(suites, commit_sha=sha12)
+        (page_dir / "results.json").write_text(json.dumps(results, indent=2) + "\n", encoding="utf-8")
+        summaries.append(summary)
+
+    summaries.sort(key=lambda s: s["uploaded_at"], reverse=True)
+    index = {
+        "schema_version": 1,
+        "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "commits": summaries,
+    }
+    (out_dir / "commits.json").write_text(json.dumps(index, indent=2) + "\n", encoding="utf-8")
+    return len(summaries)
+
+
+def _load_features() -> dict[str, FeatureDef]:
+    with (Path(__file__).parent.parent / "features" / "features.yaml").open(encoding="utf-8") as f:
+        return dict(_parse_features(yaml.safe_load(f)))
+
+
 def main():  # pylint: disable=too-many-statements
     """Entry point: parse arguments and write the HTML report."""
     parser = argparse.ArgumentParser(description="Generate HTML report from XUnit XML files")
@@ -1122,6 +1342,13 @@ def main():  # pylint: disable=too-many-statements
         default=None,
         metavar="DIR",
         help="Third-party report folder (lab/venue subfolders of XUnit XML files) — writes third_party.html",
+    )
+    parser.add_argument(
+        "--ingested",
+        type=Path,
+        default=None,
+        metavar="DIR",
+        help="Output folder of ingest_results.py — writes commits/<sha12>/ pages and commits.json",
     )
     parser.add_argument(
         "-o",
@@ -1193,8 +1420,8 @@ def main():  # pylint: disable=too-many-statements
     )
     args = parser.parse_args()
 
-    if not args.dir and not args.third_party:
-        parser.error("at least one of --dir or --third-party is required")
+    if not args.dir and not args.third_party and not args.ingested:
+        parser.error("at least one of --dir, --third-party or --ingested is required")
 
     out_dir = args.output_dir
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -1216,9 +1443,7 @@ def main():  # pylint: disable=too-many-statements
 
         _label_suites_by_plan(suites)
 
-        features: dict[str, FeatureDef] = {}
-        with (Path(__file__).parent.parent / "features" / "features.yaml").open(encoding="utf-8") as f:
-            features.update(_parse_features(yaml.safe_load(f)))
+        features = _load_features()
 
         (out_dir / "report.html").write_text(
             render_html(
@@ -1281,6 +1506,18 @@ def main():  # pylint: disable=too-many-statements
             encoding="utf-8",
         )
         print(f"third_party.html written to {out_dir}/ ({len(tp_suites)} suites)")
+
+    if args.ingested:
+        if not args.ingested.is_dir():
+            parser.error(f"Not a directory: {args.ingested}")
+        count = write_commit_pages(
+            args.ingested,
+            out_dir,
+            _load_features(),
+            favicon=args.favicon,
+            log_mode=args.log_output_strategy,
+        )
+        print(f"commits/ and commits.json written to {out_dir}/ ({count} commits)")
 
 
 if __name__ == "__main__":

@@ -19,6 +19,7 @@ Each --historic value adds a version pill and links to historic_<version>/ sub-r
 import argparse
 import json
 import sys
+from html import escape as html_escape
 from pathlib import Path
 
 
@@ -26,7 +27,7 @@ def _safe(version: str) -> str:
     return version.replace(" ", "_")
 
 
-def _generate(historic: list[str]) -> str:
+def _generate(historic: list[str], home: str = "") -> str:
     versions = ["latest"] + [v.strip() for v in historic if v.strip()]
 
     version_pages: dict[str, dict[str, str]] = {}
@@ -44,6 +45,8 @@ def _generate(historic: list[str]) -> str:
         f'      <a class="tab" data-version="{v}" href="#">{"Latest" if v == "latest" else v}</a>' for v in versions
     )
     third_party_tab_html = '      <a class="tab" data-fixed="third_party" href="#">Third Party</a>'
+    # A link back to the front page once this navigator is served at /ocudu-ci. Off by default.
+    home_tab_html = f'      <a class="tab home" href="{html_escape(home, quote=True)}">Home</a>\n' if home else ""
 
     versions_js = json.dumps(versions)
     version_pages_js = json.dumps(version_pages)
@@ -83,7 +86,7 @@ SPDX-License-Identifier: BSD-3-Clause-Open-MPI
 <body>
   <nav>
     <div class="nav-left">
-{nav_version_tabs}
+{home_tab_html}{nav_version_tabs}
 {third_party_tab_html}
       <a class="tab" data-fixed="history" href="#">History</a>
     </div>
@@ -301,7 +304,7 @@ SPDX-License-Identifier: BSD-3-Clause-Open-MPI
               fetch('runs/' + hp + '/results.json').then(function(r) {{ return r.ok ? r.json() : null; }})
             ]).then(function(p) {{
               var base = p[0], head = p[1];
-              if (!base || !head) {{ res.innerHTML = '<p style="color:#f87171">Could not load comparison data for one of the selected runs. It may predate run archiving.</p>'; return; }}
+              if (!base || !head) {{ res.innerHTML = '<p style="color:#f87171">Could not load comparison data for one of the selected runs. Only the newest runs and release runs are kept on this page.</p>'; return; }}
               function flat(d) {{
                 var m = {{}}, legacy = (d.schema_version || 1) < 2;
                 (d.suites||[]).forEach(function(s) {{
@@ -516,11 +519,12 @@ SPDX-License-Identifier: BSD-3-Clause-Open-MPI
           var t = run.totals || {{}};
           var ring = miniRing(t.passed||0, t.tests||0);
           var stats = t.tests ? '<span style="color:#6bcb77">'+(t.passed||0)+'p</span> <span style="color:#f87171">'+(t.failed||0)+'f</span> <span style="color:#fb923c">'+(t.skipped||0)+'s</span> / '+t.tests : '';
-          var browsable = idx < FULL_RUNS;
+          var browsable = run.has_report !== undefined ? run.has_report : idx < FULL_RUNS;
+          var hasData = run.has_results !== false;
           var inner = '<span class="tl-dot'+(idx===0?' latest':'')+'"></span>'
             + '<div class="tl-content">'
             + '<div style="display:flex;align-items:center">'+ring+'<span class="tl-date">'+date+'</span> <span style="color:#64748b;font-size:.85em">'+time+'</span>'+label+'<span class="tl-pid">#'+pid+'</span>'
-            + (browsable ? '' : '<span style="color:#64748b;font-size:.72em;margin-left:8px">(comparison only)</span>')
+            + (browsable ? '' : '<span style="color:#64748b;font-size:.72em;margin-left:8px">' + (hasData ? '(comparison only)' : '(totals only)') + '</span>')
             + '</div>'
             + (stats ? '<div class="tl-stats" style="padding-left:34px">'+stats+'</div>' : '')
             + '</div>';
@@ -535,7 +539,9 @@ SPDX-License-Identifier: BSD-3-Clause-Open-MPI
       /* ── Compare picker ────────────────────────────────── */
       function renderComparePicker(runs) {{
         if (runs.length < 2) return '<p style="color:#64748b;font-size:.9em">Need at least 2 archived runs to compare.</p>';
-        var sorted = runs.slice().sort(function(a, b) {{
+        var avail = runs.filter(function(r) {{ return r.has_results !== false; }});
+        if (avail.length < 2) return '<p style="color:#64748b;font-size:.9em">Need at least 2 archived runs to compare.</p>';
+        var sorted = avail.slice().sort(function(a, b) {{
           return (parseInt(b.pipeline_id||b.package_version||0,10)) - (parseInt(a.pipeline_id||a.package_version||0,10));
         }});
         var headDefault = sorted[0].pipeline_id || sorted[0].package_version;
@@ -602,6 +608,12 @@ def _main() -> None:
         help="Historic version labels to include (e.g. 26.04 26.03)",
     )
     parser.add_argument(
+        "--home",
+        default="",
+        metavar="URL",
+        help="Add a Home link to this URL (the front page), for when this page is served at /ocudu-ci",
+    )
+    parser.add_argument(
         "-o",
         "--output",
         type=Path,
@@ -610,7 +622,7 @@ def _main() -> None:
     )
     args = parser.parse_args()
 
-    html = _generate(args.historic or [])
+    html = _generate(args.historic or [], home=args.home)
 
     if args.output:
         args.output.parent.mkdir(parents=True, exist_ok=True)

@@ -61,6 +61,9 @@ commands =
 
 [testenv:test]
 skip_install = true
+# tox hides CI from pytest by default; the Node tests need it to fail, not skip, when Node is missing.
+pass_env =
+  CI
 deps =
   pytest
   pyyaml

@@ -16,11 +16,11 @@ the open issues the triage found for it:
   :new:                an issue the triage opened for it
   :recycle:            a closed issue the triage reopened for it
   :repeat:             an open issue it was matched to again
-  :construction:       failed only for infrastructure reasons (runner, cluster): not triaged
-  :warning:            failed, but no triage reply found
+  :warning:            failed, no bug::ci issue linked to it: infra failures (not posted by the triage), or no triage
   :heavy_minus_sign:   canceled
   :arrows_counterclockwise:   running (or jobs being retried), with the issues an earlier triage of it found
-Then the other open bugs opened in the window (labelled `bug` or `bug::*`, not `bug::ci`), which may be related.
+Then the other open bugs opened in the window (labelled `bug` or `bug::*`, not `bug::ci`), which may be related, and
+everything open waiting for triage (label `triage`): MRs, and issues not opened by the CI triage (not `bug::ci`).
 
 The triage's replies are found through its hidden markers, written by ocudu_tools' post_triage.py on every issue it
 touches, all labelled bug::ci: the thread's first note starts with `<!-- ocudu-ai-triage -->`, and each reply holds
@@ -43,7 +43,6 @@ from datetime import datetime, timedelta, timezone
 
 FINISHED = {"success", "failed", "canceled"}
 RUNNING = {"created", "waiting_for_resource", "preparing", "pending", "running"}   # also jobs being retried
-SCRIPT_REASONS = {None, "script_failure"}
 ACTION_EMOJI = {"new": ":new:", "reopen": ":recycle:", "reply": ":repeat:"}
 ACTION_ORDER = ["new", "reopen", "reply"]
 # Schedules left out: "project" for all of a project's, or "project:schedule" for one.
@@ -143,7 +142,8 @@ def scheduled_pipelines(client: Client, group: str, since: datetime, ignore: lis
 def triage_replies(client: Client, group: str, since: datetime, pipelines: set[int]) -> dict[int, list[dict]]:
     """Per pipeline, the issues the triage replied to for it: {issue, action}."""
     issues = client.get_all(f"groups/{group.replace('/', '%2F')}/issues",
-                            {"labels": CI_LABEL, "updated_after": since.isoformat(), "state": "opened"})
+                            {"labels": CI_LABEL, "updated_after": since.isoformat(), "state": "opened",
+                             "confidential": "false"})
 
     def runs(issue: dict) -> list[tuple[dict, dict, bool]]:
         discussions = client.get_all(f"projects/{issue['project_id']}/issues/{issue['iid']}/discussions")
@@ -163,25 +163,32 @@ def triage_replies(client: Client, group: str, since: datetime, pipelines: set[i
     return out
 
 
-def infra_only(client: Client, project_id: int, pipeline_id: int) -> bool:
-    jobs = client.get_all(f"projects/{project_id}/pipelines/{pipeline_id}/jobs", {"scope[]": "failed"})
-    return bool(jobs) and all(j.get("failure_reason") not in SCRIPT_REASONS for j in jobs)
-
-
 def is_bug(labels: list[str]) -> bool:
     return CI_LABEL not in labels and any(lb == "bug" or lb.startswith("bug::") for lb in labels)
 
 
 def other_bugs(client: Client, group: str, since: datetime) -> list[dict]:
     issues = client.get_all(f"groups/{group.replace('/', '%2F')}/issues",
-                            {"created_after": since.isoformat(), "state": "opened", "per_page": 100})
+                            {"created_after": since.isoformat(), "state": "opened", "confidential": "false"})
     return [i for i in issues if is_bug(i.get("labels", []))]
 
 
 _MAX_TITLE = 80
 
 
-def render(results: list[dict], replies: dict, infra: dict, issues: list[dict]) -> str:
+TRIAGE_LABEL = "triage"
+
+
+def to_triage(client: Client, group: str) -> tuple[list[dict], list[dict]]:
+    """Open MRs, and open issues not from the CI triage, labelled triage, oldest first."""
+    query = {"labels": TRIAGE_LABEL, "state": "opened", "order_by": "created_at", "sort": "asc"}
+    mrs = client.get_all(f"groups/{group.replace('/', '%2F')}/merge_requests", query)
+    issues = client.get_all(f"groups/{group.replace('/', '%2F')}/issues", {**query, "confidential": "false"})
+    return mrs, [i for i in issues if CI_LABEL not in i.get("labels", [])]
+
+
+def render(results: list[dict], replies: dict, issues: list[dict],
+           triage_mrs: list[dict], triage_issues: list[dict]) -> str:
     """Header, then the passing schedules on one line, then one block per project with something to look at."""
     def issue_line(issue: dict, project_id: int | None) -> str:
         ref = issue["references"]["full"]
@@ -209,8 +216,7 @@ def render(results: list[dict], replies: dict, infra: dict, issues: list[dict]) 
         if p["status"] in RUNNING:
             head += ": :arrows_counterclockwise: running" + (", triaged before:" if found else "")
         elif not found:
-            head += ": " + (":construction: infra failures only (retry)" if infra.get(p["id"])
-                            else ":warning: failed, no triage found")
+            head += ": :warning: failed, no bug::ci issue linked"
         lines.append(head)
         best: dict = {}
         for item in found:
@@ -228,6 +234,10 @@ def render(results: list[dict], replies: dict, infra: dict, issues: list[dict]) 
         out += [f"**{path}**"] + lines + [""]
     if issues:
         out += ["**Other bug issues**"] + [f"- {issue_line(i, None)}" for i in issues] + [""]
+    if triage_issues:
+        out += ["**Issues to triage**"] + [f"- {issue_line(i, None)}" for i in triage_issues] + [""]
+    if triage_mrs:
+        out += ["**MRs to triage**"] + [f"- {issue_line(m, None)}" for m in triage_mrs] + [""]
     return "\n".join(out).rstrip() + "\n"
 
 
@@ -261,15 +271,12 @@ def main() -> None:
         failed = [r for r in results if r["pipeline"]["status"] in {"failed"} | RUNNING]
         replies = triage_replies(client, args.group, since - timedelta(days=1),
                                  {r["pipeline"]["id"] for r in failed})
-        untriaged = [r for r in failed if r["pipeline"]["id"] not in replies and r["pipeline"]["status"] == "failed"]
-        with ThreadPoolExecutor(max_workers=8) as pool:
-            flags = pool.map(lambda r: infra_only(client, r["project"]["id"], r["pipeline"]["id"]), untriaged)
-            infra = {r["pipeline"]["id"]: flag for r, flag in zip(untriaged, flags)}
         issues = other_bugs(client, args.group, since)
+        triage_mrs, triage_issues = to_triage(client, args.group)
     except GitLabError as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         sys.exit(1)
-    print(render(results, replies, infra, issues), end="")
+    print(render(results, replies, issues, triage_mrs, triage_issues), end="")
 
 
 if __name__ == "__main__":
