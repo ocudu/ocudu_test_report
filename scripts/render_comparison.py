@@ -226,7 +226,7 @@ def _render_entry_row(entry: dict) -> str:  # pylint: disable=too-many-locals
     # Status pills
     def _pill(status):
         if status:
-            return f'<span class="cmp-pill {_status_class(status)}">{status}</span>'
+            return f'<span class="cmp-pill {html.escape(_status_class(status))}">{html.escape(str(status))}</span>'
         return '<span class="cmp-pill removed">absent</span>'
 
     # Duration delta chip

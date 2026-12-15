@@ -40,11 +40,10 @@ except ImportError:
     sys.exit(2)
 
 
-_ANSI_CONVERTER = Ansi2HTMLConverter(inline=True, escaped=False)
-# Separate converter for content injected into the DOM via innerHTML: escaped=True
-# HTML-escapes the log text so a log line cannot inject markup, while still
-# emitting the colour spans.
-_ANSI_CONVERTER_ESCAPED = Ansi2HTMLConverter(inline=True, escaped=True)
+# escaped=True HTML-escapes the log text so a log line cannot inject markup,
+# while still emitting the colour spans. Never use an unescaped converter: logs
+# come from test runs and third-party lab uploads.
+_ANSI_CONVERTER = Ansi2HTMLConverter(inline=True, escaped=True)
 CAPTURE_HEADER_RE = re.compile(r"^-+\s+Captured \w+\s+-+$", re.MULTILINE)
 _NATURAL_CHUNK_RE = re.compile(r"(\d+)")
 
@@ -195,18 +194,13 @@ def _strip_headers(text: str) -> str:
 
 
 def _ansi_to_html(text: str) -> str:
-    """Convert ANSI escape codes in *text* to inline-styled HTML spans."""
-    result: str = _ANSI_CONVERTER.convert(text, full=False)
-    return result
+    """Convert ANSI codes to inline-styled HTML spans, HTML-escaping the log text.
 
-
-def _ansi_to_html_escaped(text: str) -> str:
-    """Convert ANSI codes to HTML spans, HTML-escaping the log text.
-
-    Used for sidecar log content, which the browser injects via innerHTML.
-    Escaping means a log line cannot inject markup while colours still render.
+    Used for the inline previews and the sidecar logs (which the browser injects
+    via innerHTML). Escaping means a log line cannot inject markup while colours
+    still render.
     """
-    result: str = _ANSI_CONVERTER_ESCAPED.convert(text, full=False)
+    result: str = _ANSI_CONVERTER.convert(text, full=False)
     return result
 
 
@@ -507,10 +501,11 @@ def _status_badge(status: Union[Status, str]) -> str:
 
 
 def _gitlab_link(url: str, title: str = "GitLab") -> str:
-    if not url:
+    # Only http(s): the URL comes from _url.txt / uploads, and a javascript: href would run on click.
+    if not url or not url.lower().startswith(("http://", "https://")):
         return ""
     return (
-        f'<a class="tc-gitlab-link" href="{html.escape(url)}" target="_blank"'
+        f'<a class="tc-gitlab-link" href="{html.escape(url)}" target="_blank" rel="noopener noreferrer"'
         f' title="{html.escape(title)}" onclick="event.stopPropagation()">'
         f'<img src="{_GITLAB_LOGO}" alt="GitLab" height="20"></a>'
     )
@@ -537,11 +532,11 @@ def _render_external_log(
     preview, _remainder, was_truncated = _truncate_log(text)
     result = f'<pre class="{css_class}">{_ansi_to_html(preview)}</pre>'
     if was_truncated:
-        log_path.write_text(_ansi_to_html_escaped(text), encoding="utf-8")
+        log_path.write_text(_ansi_to_html(text), encoding="utf-8")
         rel_href = f"logs/{filename}"
         result += (
             f'<a class="log-link" href="{html.escape(rel_href)}"'
-            f' target="_blank">View full log ({line_count} lines)</a>'
+            f' target="_blank" rel="noopener noreferrer">View full log ({line_count} lines)</a>'
         )
     return result
 

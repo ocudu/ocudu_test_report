@@ -147,6 +147,7 @@ def extract_run(zip_bytes: bytes, output_dir: Path, only: list[str] | None = Non
     paths (relative to output_dir).
     """
     output_dir.mkdir(parents=True, exist_ok=True)
+    root = output_dir.resolve()
     only_set = set(only) if only else set()
     extracted = []
     with zipfile.ZipFile(io.BytesIO(zip_bytes)) as zf:
@@ -161,6 +162,10 @@ def extract_run(zip_bytes: bytes, output_dir: Path, only: list[str] | None = Non
             if only_set and relative not in only_set:
                 continue
             target = output_dir / relative
+            # Archives come from the registry: refuse members like "../x" that would land outside output_dir.
+            if not target.resolve().is_relative_to(root):
+                print(f"WARNING: Skipping unsafe path in archive: {member}", file=sys.stderr)
+                continue
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_bytes(zf.read(member))
             extracted.append(relative)
